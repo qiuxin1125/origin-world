@@ -49,8 +49,8 @@ function createNameplate(name, initialStatus) {
     depthWrite: false,
   });
   const sprite = new THREE.Sprite(spriteMaterial);
-  sprite.position.set(0, 1.96, 0);
-  sprite.scale.set(0.8, 0.225, 1);
+  sprite.position.set(0, 1.91, 0);
+  sprite.scale.set(1.1, 0.31, 1);
   let previousStatus = null;
   function setLabel(status = '') {
     if (status === previousStatus) return;
@@ -64,17 +64,17 @@ function createNameplate(name, initialStatus) {
       if (ctx.measureText(name).width <= 440) break;
       size -= 2;
     } while (size > 20);
-    ctx.strokeStyle = 'rgba(250,253,255,.9)';
-    ctx.lineWidth = 5;
+    ctx.strokeStyle = 'rgba(255,255,255,.97)';
+    ctx.lineWidth = 8;
     ctx.lineJoin = 'round';
     ctx.strokeText(name, 256, 52);
-    ctx.fillStyle = '#38566b';
+    ctx.fillStyle = '#183a50';
     ctx.fillText(name, 256, 52);
     if (status && !['自主行动', '在这里生活', '由你创建'].includes(status)) {
-      ctx.font = '22px "PingFang SC",system-ui,sans-serif';
-      ctx.lineWidth = 4;
+      ctx.font = '26px "PingFang SC",system-ui,sans-serif';
+      ctx.lineWidth = 7;
       ctx.strokeText(status, 256, 102, 440);
-      ctx.fillStyle = '#607c8a';
+      ctx.fillStyle = '#264453';
       ctx.fillText(status, 256, 102, 440);
     }
     texture.needsUpdate = true;
@@ -123,9 +123,38 @@ export function createActor({ id, name = '来客', position = [0, 0], owned = fa
   group.add(waiting);
   let avatar = null;
   let disposed = false;
-  let phase = 0;
+  const seed = Array.from(id).reduce((n, c) => (n * 31 + c.codePointAt(0)) >>> 0, 7);
+  let phase = (seed % 997) * 0.031;
+  let previousX = group.position.x,
+    previousZ = group.position.z;
+  const grounding = new THREE.Mesh(
+    new THREE.PlaneGeometry(1.05, 0.72),
+    new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      uniforms: {},
+      vertexShader:
+        'varying vec2 p;void main(){p=uv-.5;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+      fragmentShader:
+        'varying vec2 p;void main(){gl_FragColor=vec4(.11,.14,.23,.33*exp(-dot(p,p)*18.));}',
+    }),
+  );
+  grounding.rotation.x = -Math.PI / 2;
+  grounding.position.y = 0.044;
+  grounding.raycast = () => {};
+  group.add(grounding);
   let baseY = 0;
-  const animation = { motion: 0, carry: 0, talking: 0, embrace: 0, posing: 0 };
+  const animation = {
+    stride: 0,
+    listening: 0,
+    heading: 0,
+    seed,
+    motion: 0,
+    carry: 0,
+    talking: 0,
+    embrace: 0,
+    posing: 0,
+  };
   const emptyBone = new THREE.Group();
   const ready = loadAvatar(id)
     .then((loaded) => {
@@ -149,13 +178,26 @@ export function createActor({ id, name = '来客', position = [0, 0], owned = fa
     });
   function update(
     dt,
-    { walking = false, talking = false, carrying = false, lookAt, pose, affectionate = false } = {},
+    {
+      walking = false,
+      talking = false,
+      listening = false,
+      carrying = false,
+      lookAt,
+      pose,
+      affectionate = false,
+    } = {},
   ) {
     const step = Math.min(0.05, Math.max(0, dt));
     phase += step;
+    const distance = Math.hypot(group.position.x - previousX, group.position.z - previousZ);
+    previousX = group.position.x;
+    previousZ = group.position.z;
+    if (walking && distance < 0.25) animation.stride += (distance * Math.PI * 2) / 1.12;
     const ease = 1 - Math.exp(-step * 9);
     for (const [key, value] of Object.entries({
       motion: walking ? 1 : 0,
+      listening: listening ? 1 : 0,
       carry: carrying ? 1 : 0,
       talking: talking ? 1 : 0,
       embrace: pose === 'hug' || affectionate ? 1 : 0,
@@ -166,8 +208,9 @@ export function createActor({ id, name = '来客', position = [0, 0], owned = fa
     if (avatar) {
       avatar.scene.position.y =
         baseY +
-        Math.sin(phase * 1.6) * 0.004 +
-        Math.abs(Math.sin(phase * 7.6)) * 0.012 * animation.motion;
+        0.031 +
+        0.002 * Math.sin(phase * 1.77) -
+        0.017 * animation.motion * Math.cos(animation.stride * 2);
       animateAvatar(avatar, step, animation, group, phase);
     } else {
       waiting.rotation.y += step * 0.7;

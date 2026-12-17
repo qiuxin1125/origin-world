@@ -1,12 +1,15 @@
 import { ensureSocialState, isSocialAction, performSocialAction } from './social.js';
 
+import { actLife, meetingFor } from './life.js';
+import { collectStories, saveEdition } from './stories.js';
+
 const STORAGE_KEY = 'origin-world.spatial.v1';
 const VERSION = 1;
 const WORLDS = {
   origin: {
     name: '群岛会客厅',
     role: '群岛来客',
-    spawn: { x: 0, y: 1.65, z: 12, yaw: 0, pitch: -0.04 },
+    spawn: { x: -1.05, y: 1.65, z: 5.38, yaw: -0.36, pitch: -0.17 },
   },
   tide: {
     name: '潮汐档案馆',
@@ -31,7 +34,7 @@ const OWNER_FIELDS = {
   rubbing: 'rubbingOwner',
   postcard: 'postcardOwner',
 };
-const clone = (value) => JSON.parse(JSON.stringify(value));
+const clone = (value) => structuredClone(value);
 const id = (prefix) =>
   prefix + '-' + (globalThis.crypto?.randomUUID?.() || Math.random().toString(36).slice(2));
 const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
@@ -50,7 +53,7 @@ function freshState(time) {
       name: '闻汐',
       worldId: 'origin',
       color: '#819780',
-      position: [1, -1],
+      position: [-0.45, 2.16],
       goal: '给旧码头的照片找到对应的岸线。',
       owned: false,
     },
@@ -59,7 +62,7 @@ function freshState(time) {
       name: '拾一',
       worldId: 'origin',
       color: '#c78556',
-      position: [-4, 3],
+      position: [1.65, 2.2],
       goal: '记下群岛里值得再次相遇的人和事。',
       owned: true,
     },
@@ -322,10 +325,14 @@ export function createSpatialStore(options = {}) {
     }
   }
   function emit(type) {
-    for (const listener of listeners) listener(snapshot(), { type });
+    const view = snapshot();
+    for (const listener of listeners) listener(view, { type });
   }
   function perform(type, payload, draft, time) {
     const actor = actorIn(draft, draft.actorId);
+    if (type === 'saveEdition') return saveEdition(draft, payload);
+    if (['meet', 'checkMeeting', 'meetingTurn', 'leaveMeeting'].includes(type))
+      return actLife(type, payload, draft, time, { id, witnessedEvent });
     if (isSocialAction(type))
       return performSocialAction(type, payload, draft, time, {
         actorIn,
@@ -334,6 +341,22 @@ export function createSpatialStore(options = {}) {
         id,
         witnessedEvent,
       });
+    const interrupt = (who) => {
+      const m = meetingFor(draft, who);
+      if (!m) return;
+      if (m.phase === 'reflect') {
+        const chapter = draft.chapters.find((c) => c.key === m.id);
+        if (chapter) chapter.ongoing = false;
+      } else if (m.lastEvent)
+        witnessedEvent(draft, time, 'parted', actorIn(draft, who), '这次同行没有继续。', {
+          meetingId: m.id,
+          place: m.place,
+          sourceId: m.lastEvent,
+          controlledBy: 'world',
+          witnessIds: [who],
+        });
+      draft.meetings = draft.meetings.filter((other) => other !== m);
+    };
     switch (type) {
       case 'position':
       case 'move': {
@@ -452,6 +475,9 @@ export function createSpatialStore(options = {}) {
         const target = actorIn(draft, payload.id);
         if (!target || !target.owned) throw new Error('你只能接管自己创建的角色。');
         if (draft.actorId === target.id) throw new Error('你已经在操控这位角色。');
+        interrupt(target.id);
+        interrupt(actor.id);
+        target.socialIntent = null;
         draft.actorId = target.id;
         target.mode = 'controlled';
         const event = witnessedEvent(
@@ -465,6 +491,7 @@ export function createSpatialStore(options = {}) {
       }
       case 'release': {
         if (draft.actorId === 'self') throw new Error('你当前正以本人身份参与。');
+        interrupt(actor.id);
         actor.mode = 'idle';
         const event = witnessedEvent(
           draft,
@@ -480,6 +507,7 @@ export function createSpatialStore(options = {}) {
         const worldId = payload.worldId;
         if (!WORLDS[worldId] || worldId === 'origin') throw new Error('请选择一个创作者世界。');
         if (draft.visits[actor.id]) throw new Error('先完成这段旅程并返航。');
+        interrupt(actor.id);
         stow(draft, actor);
         const visit = {
           id: id('journey'),
@@ -528,6 +556,7 @@ export function createSpatialStore(options = {}) {
       case 'return': {
         const visit = draft.visits[actor.id];
         if (!visit) throw new Error('你当前在源世界。');
+        interrupt(actor.id);
         stow(draft, actor);
         const keepsake = ['rubbing', 'postcard'].find(
           (item) => ITEMS[item].worldId === visit.worldId && ownerOf(draft, item) === actor.id,
@@ -563,7 +592,7 @@ export function createSpatialStore(options = {}) {
             visit.worldName +
             '归来' +
             (source ? '，带回了' + ITEMS[keepsake].name + '。' : '，这次没有携带遗留物。'),
-          { sourceId: source?.id || departure.id, item: keepsake || null },
+          { visitId: visit.id, sourceId: source?.id || departure.id, item: keepsake || null },
         );
         draft.journeys.push({
           ...visit,
@@ -665,7 +694,17 @@ export function createSpatialStore(options = {}) {
       }
       case 'speak': {
         const text = field(payload.text, '内容', 240);
-        const source = witnessedEvent(draft, time, 'speech', actor, text);
+        const addressed = payload.to && actorIn(draft, payload.to);
+        if (
+          payload.to &&
+          (!addressed ||
+            addressed === actor ||
+            addressed.id === 'self' ||
+            addressed.worldId !== actor.worldId ||
+            distance(pose(draft, addressed.id), pose(draft, actor.id)) >= 5)
+        )
+          throw Error('对方已经走远了。');
+
         const residents = draft.actors.filter(
           (other) =>
             other.worldId === actor.worldId &&
@@ -677,7 +716,18 @@ export function createSpatialStore(options = {}) {
             distance(pose(draft, a.id), pose(draft, actor.id)) -
             distance(pose(draft, b.id), pose(draft, actor.id)),
         );
-        const resident = residents[0];
+        const resident = addressed || residents[0];
+        // Only a conversation within earshot of both participants belongs to their meeting.
+        const m = resident && meetingFor(draft, resident.id);
+        const join =
+          m?.place &&
+          m.pair.every((who) => distance(pose(draft, who), pose(draft, actor.id)) <= 5) &&
+          distance(pose(draft, m.pair[0]), pose(draft, m.pair[1])) <= 4;
+        const link = join ? { meetingId: m.id, place: m.place } : {};
+        const source = witnessedEvent(draft, time, 'speech', actor, text, {
+          to: resident?.id || null,
+          ...link,
+        });
         if (!resident) return { eventId: source.id };
         const past = [...resident.memories]
           .reverse()
@@ -687,13 +737,28 @@ export function createSpatialStore(options = {}) {
               memory.eventId !== source.id &&
               ['give', 'mount', 'return', 'photograph', 'pickup'].includes(memory.type),
           );
-        let reply = '我正在' + resident.goal.replace(/[。！]$/, '') + '。你想一起看看吗？';
+        let reply = '我想' + resident.goal.replace(/[。！]$/, '') + '。你想一起看看吗？';
         if (/不|拒绝|稍后|等一/.test(text)) reply = '好，我继续手上的事。你愿意的时候再来找我。';
         else if (past) reply = '我还记得「' + short(past.text, 45) + '」。你想从那里接着做吗？';
+        if (
+          typeof payload.answer === 'string' &&
+          payload.answer.trim() &&
+          payload.answer.length <= 160
+        )
+          reply = payload.answer.trim();
         const event = witnessedEvent(draft, time, 'reply', resident, reply, {
+          ...link,
+          speechId: source.id,
+          voice: payload.answer ? 'model' : 'policy',
           to: actor.id,
           sourceId: past?.eventId || source.id,
         });
+        if (join) {
+          m.lastEvent = event.id;
+          m.token = id('turn');
+          m.due = Math.max(m.due, time + 2700);
+          m.until = Math.max(m.until, time + 55000);
+        }
         return { eventId: source.id, replyId: event.id, reply };
       }
       case 'agentStep': {
@@ -794,20 +859,36 @@ export function createSpatialStore(options = {}) {
   function act(type, payload = {}) {
     if (disposed) return { ok: false, error: '世界已经关闭。' };
     try {
-      const draft = clone(state),
+      if (
+        type === 'socialPulse' &&
+        !state.pendingSocial.length &&
+        !state.actors.some((a) => a.socialIntent)
+      )
+        return { ok: true, changed: false, processed: 0 };
+      const moving =
+        type === 'move' ||
+        type === 'position' ||
+        (type === 'agentStep' && payload.action === 'move');
+      // Movement never touches history or media. Copy only the writable slice.
+      const draft = moving
+          ? {
+              ...state,
+              positions: { ...state.positions },
+              actors: state.actors.map((a) => ({ ...a })),
+            }
+          : clone(state),
         time = now();
       const result = perform(type, payload || {}, draft, time);
       if (type === 'socialPulse' && !result.changed && !result.processed)
         return { ok: true, ...result };
       if (result.changed === false) return { ok: true, ...result };
-      ensureSocialState(draft);
+      if (!moving) {
+        ensureSocialState(draft);
+        collectStories(draft, state.events.length);
+      }
       draft.revision++;
       draft.updatedAt = time;
       state = draft;
-      const moving =
-        type === 'move' ||
-        type === 'position' ||
-        (type === 'agentStep' && payload.action === 'move');
       if (!moving || time - lastPositionSave > 1800) {
         save();
         lastPositionSave = time;

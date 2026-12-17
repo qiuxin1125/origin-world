@@ -1,3 +1,6 @@
+import { storyText, exportStory, excerpt } from './stories.js';
+import { meetingFor, places } from './life.js';
+
 const WORLD_NAMES = {
   origin: '群岛会客厅',
   tide: '潮汐档案馆',
@@ -5,6 +8,21 @@ const WORLD_NAMES = {
 };
 
 const EVENT_LABELS = {
+  speech: '开口',
+  reply: '回答',
+  give: '交接',
+  mount: '挂上旧照',
+  pickup: '拿起物品',
+  return: '返航',
+  arrival: '抵达',
+  proposal: '提议',
+  agreement: '应约',
+  alternative: '另一个想法',
+  decline: '婉拒',
+  together: '一起抵达',
+  reflection: '抵达之后',
+  parted: '分别',
+  recognition: '重逢',
   post_publish: '留下动态',
   post_seen: '看见动态',
   social_arrival: '来到身边',
@@ -84,7 +102,8 @@ function avatar(name, color, small = false, actorId = '') {
     const variants = ['garden-muse', 'shore-wanderer', 'letter-keeper'];
     const hash = Array.from(actorId).reduce((sum, character) => sum + character.codePointAt(0), 0);
     const portrait = element('img', 'wl-avatar-portrait');
-    portrait.src = 'assets/models/' + (known[actorId] || variants[hash % variants.length]) + '.webp';
+    portrait.src =
+      'assets/models/' + (known[actorId] || variants[hash % variants.length]) + '.webp';
     portrait.alt = '';
     node.replaceChildren(portrait);
   }
@@ -99,6 +118,52 @@ export function mountWorldline(host, options) {
     ? options.initialTab
     : 'stories';
   let selectedChapter = null;
+  let filter = 'all',
+    activeReading = '',
+    editing = null,
+    readingEdition = false;
+  const { director } = options;
+  const facts = (c) => {
+    const ids = new Set(c.sourceEventIds);
+    return state.events.filter((e) => ids.has(e.id));
+  };
+  function openStory(id) {
+    selectedChapter = id;
+    activeReading = '';
+    readingEdition = false;
+    const result = store.act('readChapter', { chapterId: id });
+    if (!result.ok) notify(result.error);
+    refresh();
+    body.scrollTop = 0;
+  }
+  function coverFor(c) {
+    const post = state.feed.find((p) => p.id === c.postId);
+    const photo = photoImage(
+      post?.photoDataUrl || state.photos.find((p) => p.id === c.photoId)?.dataUrl,
+      'wl-story-image',
+      '现场留影',
+    );
+    if (photo) return photo;
+    const image = element('img', 'wl-story-image');
+    const end = state.events.find((e) => e.id === c.sourceEventIds.at(-1));
+    const key =
+      c.worldId !== 'origin'
+        ? c.worldId
+        : end?.place === 'radio'
+          ? 'radio'
+          : c.kind === 'journey'
+            ? 'tide'
+            : end?.place === 'window'
+              ? 'archipelago'
+              : end?.place === 'table'
+                ? 'tide'
+                : c.kind === 'talk'
+                  ? 'hero'
+                  : 'arrival-garden';
+    image.src = 'assets/' + key + '.webp';
+    image.alt = '';
+    return image;
+  }
   let disposed = false;
   let photoId = options.composePhotoId || null;
   let scope = 'world';
@@ -153,8 +218,8 @@ export function mountWorldline(host, options) {
   const hosting = element('label', 'wl-hosting');
   const hostingSwitch = element('input', '');
   hostingSwitch.type = 'checkbox';
-  hostingSwitch.setAttribute('aria-label', '开启前台托管演示');
-  const hostingLabel = element('span', '', '前台托管演示');
+  hostingSwitch.setAttribute('aria-label', '开启居民自主行动');
+  const hostingLabel = element('span', '', '居民自主行动');
   hosting.append(hostingSwitch, element('span', 'wl-switch'), hostingLabel);
   hostingSwitch.addEventListener('change', () => {
     const result = store.act('setSocialEnabled', { enabled: hostingSwitch.checked });
@@ -167,11 +232,11 @@ export function mountWorldline(host, options) {
   const modeNote = element(
     'details',
     'wl-mode-note',
-    element('summary', '', '关于这一期演示'),
+    element('summary', '', '关于世界与记忆'),
     element(
       'p',
       '',
-      '居民根据兴趣和已经看见的内容作出不同回应。本期使用本地社会机制，页面打开时推进，关闭页面后暂停。模型决策与离线托管将在后续接入。',
+      '居民在页面可见时行动。阅读不会改变他们的记忆。关闭页面后，世界暂停。故事和照片保存在这个浏览器。',
     ),
   );
   footer.append(modeNote);
@@ -217,12 +282,18 @@ export function mountWorldline(host, options) {
 
   function changeTab(next) {
     tab = next;
+    filter = 'all';
+    activeReading = '';
+    body.scrollTop = 0;
     selectedChapter = null;
     renderBody();
     updateHeader();
   }
 
   function updateHeader() {
+    modeNote.querySelector('summary').textContent =
+      (director?.model ? '本机语言模型' : '本地行为策略') + ' · 关于世界与记忆';
+    root.classList.toggle('reading', !!selectedChapter && tab === 'stories');
     root.querySelector('.wl-current-world').textContent = worldName(state.worldId);
     root.querySelector('.wl-current-person').textContent =
       state.actorId === 'self' ? '以本人身份参与' : '正在以「' + currentName() + '」的身份参与';
@@ -249,6 +320,9 @@ export function mountWorldline(host, options) {
     const lastActor = state.actorId;
     state = next || store.snapshot();
     if (lastActor !== state.actorId) {
+      body.replaceChildren();
+      activeReading = '';
+      readingEdition = false;
       photoId = null;
       photoSignature = '';
       postedText = '';
@@ -276,113 +350,205 @@ export function mountWorldline(host, options) {
   }
 
   function renderStories() {
-    const chapters = [...(state.chapters || [])].sort((a, b) => b.updatedAt - a.updatedAt);
-    if (selectedChapter) {
-      const chapter = chapters.find((item) => item.id === selectedChapter);
-      if (chapter) {
-        renderChapter(chapter);
-        return;
+    const all = [...state.chapters].sort((a, b) => b.updatedAt - a.updatedAt);
+    const chapters = all.filter((c) => filter === 'all' || c.actorIds.includes(filter));
+    const selected = all.find((c) => c.id === selectedChapter);
+    root.classList.toggle('reading', !!selected);
+    if (selected) {
+      const signature = [
+        selected.id,
+        selected.sourceEventIds.at(-1),
+        !!selected.edition,
+        !!selected.ongoing,
+        !!director?.model,
+        filter,
+        all.find((c) => c.previousId === selected.id)?.id,
+      ].join('/');
+      if (signature !== activeReading) {
+        const top = body.scrollTop;
+        const expanded = body.querySelector('.wl-chapter-source')?.open;
+        renderChapter(selected, chapters);
+        activeReading = signature;
+        body.scrollTop = top;
+        if (expanded) body.querySelector('.wl-chapter-source').open = true;
       }
-      selectedChapter = null;
+      return;
+    }
+    selectedChapter = null;
+    activeReading = '';
+    const bar = element('div', 'wl-filter');
+    for (const id of ['all', 'self', ...state.actors.map((a) => a.id)]) {
+      if (id !== 'all' && !all.some((c) => c.actorIds.includes(id))) continue;
+      const item = button(
+        id === 'all' ? '全部故事' : id === 'self' ? '我参与的' : person(id).name,
+        () => {
+          filter = id;
+          renderStories();
+          body.scrollTop = 0;
+        },
+        'wl-filter-btn',
+      );
+      item.setAttribute('aria-pressed', String(filter === id));
+      bar.append(item);
     }
     if (!chapters.length) {
+      const m = state.meetings.find((x) => x.worldId === state.worldId);
+      const event = m && state.events.find((x) => x.id === m.lastEvent);
+      const names = m?.pair.map((id) => person(id).name).join('和');
       body.replaceChildren(
         empty(
-          '还没有写下的篇章',
-          '留一张照片，或说说刚才的见闻。被看见的举动，可能在后来得到回音。',
+          !state.socialSettings.enabled
+            ? '居民的行动已暂停'
+            : m
+              ? names + '的此刻'
+              : '这里还没有写下故事',
+          event
+            ? event.actorName + '说，“' + event.text + '”'
+            : m
+              ? '两个人正在靠近。等他们说上话，第一段故事就会从这里开始。'
+              : '你可以等一场相遇，也可以去和谁说说话。每个人都有自己的打算。',
           [
-            button('发条动态', () => changeTab('feed'), 'wl-button wl-button-primary'),
-            button(
-              '进入现场拍照',
-              () => visitScene({ mode: 'photo' }),
-              'wl-button wl-button-quiet',
-            ),
+            button('去现场看看', visitScene, 'wl-button wl-button-primary'),
+            button('留一条动态', () => changeTab('feed'), 'wl-button wl-button-quiet'),
           ],
         ),
       );
       return;
     }
     const list = element('div', 'wl-stories');
-    for (const chapter of chapters) {
-      const post = state.feed?.find((item) => item.id === chapter.postId);
+    for (const [index, c] of chapters.entries()) {
       const card = button(
         '',
-        () => {
-          selectedChapter = chapter.id;
-          const result = store.act('readChapter', { chapterId: chapter.id });
-          if (!result.ok) notify(result.error);
-          refresh();
-        },
-        'wl-story',
+        () => openStory(c.id),
+        'wl-story' + (index === 0 ? ' wl-feature' : ''),
       );
-      const image = photoImage(post?.photoDataUrl, 'wl-story-image', '这段经历中的照片');
-      if (image) card.append(image);
       const copy = element('div', 'wl-story-copy');
       const meta = element(
         'div',
         'wl-story-meta',
-        element('span', '', worldName(chapter.worldId)),
-        element('time', '', timeLabel(chapter.updatedAt)),
+        element('span', '', worldName(c.worldId)),
+        element('span', '', c.ongoing ? '· 正在发生' : c.edition ? '· 短篇' : '· 纪实'),
+        element('time', '', timeLabel(c.updatedAt)),
       );
-      if (!chapter.readAt || chapter.updatedAt > chapter.readAt)
-        meta.prepend(element('span', 'wl-new-dot'));
-      copy.append(
-        meta,
-        element('h3', '', chapter.title || '又一段相遇'),
-        element('p', '', chapter.summary || '一段共同经历正在留下后续。'),
-      );
+      if (c.previousId) meta.append(element('span', '', '重逢'));
+      if (!c.readAt || c.updatedAt > c.readAt) meta.prepend(element('span', 'wl-new-dot'));
+      copy.append(meta, element('h3', '', c.title), element('p', '', excerpt(c.summary, 126)));
       const participants = element('div', 'wl-story-people');
-      for (const id of (chapter.actorIds || []).slice(0, 5)) {
-        const resident = person(id);
-        const figure = avatar(resident.name, resident.color, true, resident.id);
-        figure.title = resident.name;
-        participants.append(figure);
+      for (const id of c.actorIds.slice(0, 4)) {
+        const a = person(id);
+        const img = avatar(a.name, a.color, true, a.id);
+        img.title = a.name;
+        participants.append(img);
       }
-      participants.append(element('span', '', '阅读这段经历'), element('b', '', '↗'));
+      participants.append(
+        element('span', 'byline', c.actorIds.map((id) => person(id).name).join(' · ')),
+        element('b', '', '阅读 ↗'),
+      );
       copy.append(participants);
-      card.append(copy);
+      card.append(coverFor(c), copy);
       list.append(card);
     }
-    body.replaceChildren(element('p', 'wl-section-note', '从发生过的事，读到后来。'), list);
+    body.replaceChildren(bar, list);
   }
 
-  function renderChapter(chapter) {
-    const events = (chapter.sourceEventIds || [])
-      .map((id) => state.events.find((event) => event.id === id))
-      .filter(Boolean);
-    const post = state.feed?.find((item) => item.id === chapter.postId);
+  function renderChapter(c, chapters) {
+    const events = facts(c);
     const page = element('article', 'wl-chapter');
-    page.append(
+    const head = element(
+      'div',
+      'edition-head',
       button(
-        '‹ 所有故事',
+        '‹ 故事目录',
         () => {
           selectedChapter = null;
           renderStories();
+          body.scrollTop = 0;
         },
         'wl-back',
       ),
-      element(
-        'div',
-        'wl-chapter-meta',
-        worldName(chapter.worldId) + ' · ' + timeLabel(chapter.updatedAt),
-      ),
-      element('h3', 'wl-chapter-title', chapter.title || '又一段相遇'),
+      element('span', '', worldName(c.worldId) + '  /  ' + timeLabel(c.updatedAt)),
     );
-    const image = photoImage(post?.photoDataUrl, 'wl-chapter-image', '故事起点的实际照片');
-    if (image) page.append(image);
-    page.append(element('p', 'wl-chapter-summary', chapter.summary || ''));
-    if (post)
-      page.append(
-        element(
-          'section',
-          'wl-chapter-origin',
-          element('span', 'wl-caption', '起初'),
-          element('p', '', post.actorName + '留下了一条动态。'),
-          post.text && element('blockquote', '', post.text),
+    const cover = coverFor(c);
+    const byline = element('div', 'chapter-cast');
+    for (const id of c.actorIds) {
+      const a = person(id);
+      byline.append(avatar(a.name, a.color, true, id), element('span', '', a.name));
+    }
+    const index = chapters.indexOf(c);
+    const current = readingEdition ? c : { ...c, edition: null };
+    const bookmark = button(
+      '保存为文本',
+      () => {
+        const a = element('a', '');
+        a.download = '源界・' + c.title.replace(/[\\/:*?"<>|]/g, '').slice(0, 42) + '.txt';
+        a.href = URL.createObjectURL(
+          new Blob([exportStory(current, events)], { type: 'text/plain;charset=utf-8' }),
+        );
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+      },
+      'edition-link',
+    );
+    const tools = element(
+      'div',
+      'edition-tools',
+      element(
+        'span',
+        '',
+        c.ongoing
+          ? '正在发生'
+          : current.edition
+            ? current.edition.kind === 'model'
+              ? '文学改写 · 细节以原文为准'
+              : '纪实短篇 · 保留原话'
+            : '现场纪实',
+      ),
+      bookmark,
+    );
+    if (c.edition)
+      tools.append(
+        button(
+          readingEdition ? '切回纪实' : '阅读短篇',
+          () => {
+            readingEdition = !readingEdition;
+            activeReading = '';
+            renderStories();
+          },
+          'edition-link',
         ),
       );
+    if (director && !c.edition && !c.ongoing) {
+      const write = button(
+        '读成短篇',
+        async () => {
+          if (editing) return;
+          editing = new AbortController();
+          write.disabled = true;
+          write.textContent = '正在整理短篇…';
+          try {
+            const ok = await director.edit(c, events, editing.signal);
+            if (!ok) write.textContent = '未通过核对 · 重试';
+            else if (selectedChapter === c.id) {
+              readingEdition = true;
+              activeReading = '';
+              renderStories();
+            }
+          } finally {
+            editing = null;
+            write.disabled = false;
+          }
+        },
+        'edition-link',
+      );
+      tools.append(write);
+    }
+    const paragraphs = storyText(current, events)
+      .split(/\n+/)
+      .filter(Boolean)
+      .map((line) => element('p', '', line));
+    const story = element('div', 'story-prose', paragraphs);
     const timeline = element('div', 'wl-chapter-events');
-    for (const event of events) {
+    for (const event of events)
       timeline.append(
         element(
           'article',
@@ -391,42 +557,63 @@ export function mountWorldline(host, options) {
           element(
             'div',
             '',
-            element('span', 'wl-caption', EVENT_LABELS[event.type] || '发生的事'),
+            element(
+              'span',
+              'wl-caption',
+              event.actorName +
+                ' · ' +
+                (EVENT_LABELS[event.type] || '现场') +
+                (event.voice === 'model' ? ' · 本机模型' : ''),
+            ),
             element('p', '', event.text),
             element('time', '', timeLabel(event.time)),
           ),
         ),
       );
+    const source = element(
+      'details',
+      'wl-chapter-source',
+      element('summary', '', '核对现场记录 · ' + events.length),
+      timeline,
+    );
+    const footer = element('div', 'story-return');
+    for (const id of c.actorIds) {
+      const a = person(id);
+      if (id !== 'self' && id !== state.actorId && a.worldId === state.worldId)
+        footer.append(
+          button(
+            '去找' + a.name,
+            () => visitScene({ mode: 'find', id }),
+            'wl-button wl-button-primary',
+          ),
+        );
     }
-    if (timeline.childElementCount) {
-      const details = element(
-        'details',
-        'wl-chapter-source',
-        element('summary', '', '展开这段经历'),
-        timeline,
+    if (!footer.childElementCount)
+      footer.append(button('回到现场', visitScene, 'wl-button wl-button-primary'));
+    if (index > 0)
+      footer.append(button('更新一篇', () => openStory(chapters[index - 1].id), 'edition-link'));
+    if (index >= 0 && index + 1 < chapters.length)
+      footer.append(button('更早一篇', () => openStory(chapters[index + 1].id), 'edition-link'));
+    const previous = state.chapters.find((x) => x.id === c.previousId);
+    const sequel = state.chapters.find((x) => x.previousId === c.id);
+    const link = element('div', 'story-return');
+    if (previous)
+      link.append(
+        button('上次相遇 · ' + previous.title, () => openStory(previous.id), 'edition-link'),
       );
-      details.open = true;
-      page.append(details);
-    }
-    const involved = (chapter.actorIds || []).map((id) => person(id));
-    const changes = involved
-      .map((resident) => {
-        const actor = state.actors.find((item) => item.id === resident.id);
-        return actor?.attitude?.[post?.actorId || state.actorId]?.text
-          ? resident.name + ' · ' + actor.attitude[post?.actorId || state.actorId].text
-          : null;
-      })
-      .filter(Boolean);
-    if (changes.length)
-      page.append(
-        element(
-          'section',
-          'wl-chapter-changes',
-          element('span', 'wl-caption', '留下的变化'),
-          changes.map((text) => element('p', '', text)),
-        ),
-      );
-    page.append(button('回到现场，接着相遇', visitScene, 'wl-button wl-button-primary'));
+    if (sequel)
+      link.append(button('后来 · ' + sequel.title, () => openStory(sequel.id), 'edition-link'));
+    page.append(
+      head,
+      cover,
+      element('h3', 'wl-chapter-title', c.title),
+      byline,
+      tools,
+      story,
+      footer,
+    );
+    if (link.childElementCount) page.append(link);
+    page.append(source);
     body.replaceChildren(page);
   }
 
@@ -668,6 +855,9 @@ export function mountWorldline(host, options) {
           () => {
             tab = 'stories';
             selectedChapter = related.id;
+            readingEdition = false;
+            activeReading = '';
+            filter = 'all';
             store.act('readChapter', { chapterId: related.id });
             refresh();
           },
@@ -681,6 +871,7 @@ export function mountWorldline(host, options) {
     const list = element('div', 'wl-residents');
     for (const actor of state.actors || []) {
       const intent = actor.socialIntent;
+      const meeting = meetingFor(state, actor.id);
       const intentName =
         intent?.kind === 'approach'
           ? '想走近，再聊一会儿'
@@ -706,12 +897,46 @@ export function mountWorldline(host, options) {
           'div',
           'wl-resident-intent',
           element('i', ''),
-          element('span', '', actor.id === state.actorId ? '正由你操控' : intentName),
+          element(
+            'span',
+            '',
+            actor.id === state.actorId
+              ? '正由你操控'
+              : meeting
+                ? meeting.place
+                  ? '约在' + places[meeting.worldId][meeting.place][0]
+                  : '正在找同伴'
+                : intentName,
+          ),
         ),
       );
       const attitude = actor.attitude?.[state.actorId];
       if (attitude?.text)
         card.append(element('p', 'wl-resident-relation', '与你 · ' + attitude.text));
+      if (actor.id !== state.actorId && actor.worldId === state.worldId)
+        card.append(
+          button(
+            '去找' + actor.name,
+            () => visitScene({ mode: 'find', id: actor.id }),
+            'edition-link',
+          ),
+        );
+      const stories = state.chapters.filter((c) => c.actorIds.includes(actor.id));
+      if (stories.length)
+        card.append(
+          button(
+            '读相关故事 · ' + stories.length,
+            () => {
+              filter = actor.id;
+              tab = 'stories';
+              selectedChapter = null;
+              renderStories();
+              updateHeader();
+              body.scrollTop = 0;
+            },
+            'edition-link',
+          ),
+        );
       list.append(card);
     }
     body.replaceChildren(
@@ -727,6 +952,7 @@ export function mountWorldline(host, options) {
 
   function dispose() {
     if (disposed) return;
+    editing?.abort();
     disposed = true;
     unsubscribe();
     host.classList.remove('worldline-dialog');
