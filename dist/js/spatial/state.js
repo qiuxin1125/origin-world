@@ -1,5 +1,7 @@
 import { ensureSocialState, isSocialAction, performSocialAction } from './social.js';
 
+import { freeSpot, canStand } from './navigation.js';
+import { liveMoment } from './afterhours.js';
 import { actLife, meetingFor } from './life.js';
 import { collectStories, saveEdition } from './stories.js';
 
@@ -97,6 +99,7 @@ function freshState(time) {
     positions[actor.id] = { x: actor.position[0], y: 1.65, z: actor.position[1], yaw: 0, pitch: 0 };
   return {
     version: VERSION,
+    floorPlan: 1,
     revision: 0,
     updatedAt: time,
     actorId: 'self',
@@ -214,7 +217,7 @@ function near(state, actor, point, range = 4) {
   if (distance(pose(state, actor.id), point) > range) throw new Error('再靠近一点就能操作。');
 }
 
-function mountPhoto(state, time, actor) {
+function mountPhoto(state, time, actor, extra = {}) {
   if (actor.worldId !== 'origin') throw new Error('相框在群岛会客厅。');
   if (state.photoMounted) throw new Error('照片已经挂好了。');
   if (state.photoOwner !== actor.id) throw new Error('先拿到照片，再放入相框。');
@@ -231,6 +234,7 @@ function mountPhoto(state, time, actor) {
   const event = witnessedEvent(state, time, 'mount', actor, actor.name + '把码头旧照挂进了相框。', {
     item: 'photo',
     sourceId: source?.id || null,
+    ...extra,
   });
   const wenxi = actorIn(state, 'wenxi');
   const remembered = wenxi.memories.find((memory) => memory.eventId === event.id);
@@ -280,6 +284,25 @@ export function createSpatialStore(options = {}) {
           value.actors.push(template.actors.find((actor) => actor.id === 'forest-post'));
           value.positions['forest-post'] = template.positions['forest-post'];
         }
+        // Older versions permitted overlapping spawns and standing inside pots.
+        if (!value.floorPlan) {
+          const occupied = [];
+          for (const actor of [value.self, ...value.actors]) {
+            const p = pose(value, actor.id);
+            const others = occupied
+              .filter((a) => a.worldId === actor.worldId)
+              .map((a) => pose(value, a.id));
+            if (
+              !canStand(actor.worldId, p, { doorOpen: value.doorOpen }) ||
+              others.some((q) => distance(p, q) < 0.35)
+            ) {
+              const fixed = freeSpot(actor.worldId, p, others, { doorOpen: value.doorOpen });
+              if (fixed) setPosition(value, actor, fixed);
+            }
+            occupied.push(actor);
+          }
+          value.floorPlan = 1;
+        }
         return ensureSocialState(value);
       }
     } catch {
@@ -288,13 +311,16 @@ export function createSpatialStore(options = {}) {
     return null;
   }
   try {
-    state = read(storage?.getItem(key));
+    state = read(options.raw ?? storage?.getItem(key));
   } catch {
     /* Storage can be unavailable. */
   }
+  if (options.raw != null && !state) throw Error('世界存档无效。');
   state ||= freshState(now());
   ensureSocialState(state);
   const listeners = new Set();
+  let active = true,
+    managed = false;
   let persisted = Boolean(storage),
     lastPositionSave = 0,
     disposed = false;
@@ -330,6 +356,8 @@ export function createSpatialStore(options = {}) {
   }
   function perform(type, payload, draft, time) {
     const actor = actorIn(draft, draft.actorId);
+    if (type === 'liveMoment')
+      return liveMoment(draft, time, payload, { id, witnessedEvent, setPosition, mountPhoto });
     if (type === 'saveEdition') return saveEdition(draft, payload);
     if (['meet', 'checkMeeting', 'meetingTurn', 'leaveMeeting'].includes(type))
       return actLife(type, payload, draft, time, { id, witnessedEvent });
@@ -724,7 +752,11 @@ export function createSpatialStore(options = {}) {
           m.pair.every((who) => distance(pose(draft, who), pose(draft, actor.id)) <= 5) &&
           distance(pose(draft, m.pair[0]), pose(draft, m.pair[1])) <= 4;
         const link = join ? { meetingId: m.id, place: m.place } : {};
+        const followUp = draft.chapters.find(
+          (c) => c.id === payload.chapterId && c.actorIds.includes(resident?.id),
+        );
         const source = witnessedEvent(draft, time, 'speech', actor, text, {
+          ...(followUp ? { chapterId: followUp.id } : {}),
           to: resident?.id || null,
           ...link,
         });
@@ -746,6 +778,16 @@ export function createSpatialStore(options = {}) {
           payload.answer.length <= 160
         )
           reply = payload.answer.trim();
+        if (!payload.answer && followUp) {
+          const last = draft.events.findLast(
+            (e) => followUp.sourceEventIds.includes(e.id) && e.actorId === resident.id,
+          );
+          const bond = Object.values(resident.bonds).find((b) =>
+            followUp.sourceEventIds.includes(b.sourceId),
+          );
+          if (bond?.promise) reply = '我还惦记着去' + bond.promise.label + '的约定。你也想去吗？';
+          else if (last?.type === 'note') reply = '那页手记我还留着。你会怎么回答？';
+        }
         const event = witnessedEvent(draft, time, 'reply', resident, reply, {
           ...link,
           speechId: source.id,
@@ -827,13 +869,22 @@ export function createSpatialStore(options = {}) {
           goal = field(payload.goal, '目标', 160);
         const agentId = id('agent');
         const color = /^#[\da-f]{6}$/i.test(payload.color || '') ? payload.color : '#b5a477';
+        const position = freeSpot(
+          'origin',
+          [-4, 4],
+          [draft.self, ...draft.actors]
+            .filter((other) => other.worldId === 'origin')
+            .map((other) => pose(draft, other.id)),
+          { doorOpen: draft.doorOpen },
+        );
+        if (!position) throw Error('这里太挤了，等一会再试试。');
         const agent = {
           id: agentId,
           name,
           goal,
           color,
           worldId: 'origin',
-          position: [-4, 4],
+          position,
           owned: true,
           held: null,
           memories: [],
@@ -842,7 +893,7 @@ export function createSpatialStore(options = {}) {
           lastAction: '',
         };
         draft.actors.push(agent);
-        draft.positions[agent.id] = { x: -4, y: 1.65, z: 4, yaw: 0, pitch: 0 };
+        draft.positions[agent.id] = { x: position[0], y: 1.65, z: position[1], yaw: 0, pitch: 0 };
         const event = witnessedEvent(
           draft,
           time,
@@ -857,6 +908,7 @@ export function createSpatialStore(options = {}) {
     }
   }
   function act(type, payload = {}) {
+    if (!active) return { ok: false, error: '正在取回世界进度。' };
     if (disposed) return { ok: false, error: '世界已经关闭。' };
     try {
       if (
@@ -900,7 +952,7 @@ export function createSpatialStore(options = {}) {
     }
   }
   const sync = (event) => {
-    if (event.key !== key || !event.newValue) return;
+    if (managed || event.key !== key || !event.newValue) return;
     const incoming = read(event.newValue);
     if (incoming && incoming.revision > state.revision) {
       state = incoming;
@@ -918,6 +970,18 @@ export function createSpatialStore(options = {}) {
   }
   return {
     snapshot,
+    serialize: () => JSON.stringify(state),
+    suspend(frozen) {
+      active = !frozen;
+      managed = true;
+    },
+    restore(raw) {
+      const incoming = read(raw);
+      if (!incoming) throw Error('无法读取世界存档。');
+      state = incoming;
+      save();
+      emit('resume');
+    },
     act,
     subscribe(listener) {
       listeners.add(listener);

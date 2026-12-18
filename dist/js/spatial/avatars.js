@@ -1,4 +1,5 @@
 import * as THREE from '../../vendor/three/three.module.js';
+import { createGait } from './gait.js';
 import { GLTFLoader } from '../../vendor/three/addons/loaders/GLTFLoader.js';
 import { VRMLoaderPlugin, VRMUtils } from '../../vendor/three-vrm/three-vrm.module.min.js';
 
@@ -28,10 +29,76 @@ function dataFor(kind) {
   return downloads.get(kind);
 }
 
+// Individually fitted keepsakes. Attach to the visible bones, after measuring
+// the rig, so a hair clip cannot change a resident's height or stride length.
+function addKeepsake(vrm, id) {
+  if (!['wenxi', 'shiyi', 'forest-post'].includes(id)) return;
+  const pin = new THREE.Group();
+  const gold = new THREE.MeshStandardMaterial({
+    color: '#e4ac52',
+    metalness: 0.28,
+    roughness: 0.36,
+  });
+  const enamel = new THREE.MeshStandardMaterial({
+    color: id === 'forest-post' ? '#216748' : '#165974',
+    roughness: 0.28,
+  });
+  const gem = new THREE.MeshStandardMaterial({
+    color: '#fbf6d2',
+    emissive: '#5d4938',
+    roughness: 0.2,
+  });
+  const piece = (shape, mat, x = 0, y = 0, z = 0) => {
+    const mesh = new THREE.Mesh(shape, mat);
+    mesh.position.set(x, y, z);
+    pin.add(mesh);
+    return mesh;
+  };
+  if (id === 'shiyi') {
+    // A brass compass with a recessed dial and raised, two-colour needle.
+    pin.name = 'shore-compass';
+    piece(new THREE.CylinderGeometry(0.032, 0.032, 0.009, 32), gold).rotation.x = Math.PI / 2;
+    piece(new THREE.CircleGeometry(0.028, 32), enamel, 0, 0, 0.005);
+    for (const dir of [1, -1]) {
+      const tip = piece(
+        new THREE.ConeGeometry(0.007, 0.026, 4),
+        dir > 0 ? gem : gold,
+        0.004 * dir,
+        0.012 * dir,
+        0.008,
+      );
+      tip.rotation.z = dir > 0 ? -0.32 : Math.PI - 0.32;
+    }
+    pin.position.set(-0.088, -0.043, -0.113);
+    pin.rotation.set(0.18, -2.86, 0);
+    vrm.humanoid.getRawBoneNode('upperChest').add(pin);
+  } else {
+    pin.name = 'tidal-moon';
+    const crescent = new THREE.Shape();
+    crescent.absarc(0, 0, 0.029, Math.PI * 0.34, Math.PI * 1.66, false);
+    crescent.bezierCurveTo(-0.014, -0.026, -0.014, 0.026, 0.014, 0.025);
+    piece(
+      new THREE.ExtrudeGeometry(crescent, {
+        depth: 0.003,
+        bevelThickness: 0.001,
+        bevelSize: 0.001,
+        bevelSegments: 2,
+      }),
+      gold,
+    );
+    piece(new THREE.OctahedronGeometry(0.012), enamel, 0.008, 0, 0.005).scale.y = 1.48;
+    piece(new THREE.SphereGeometry(0.005, 10, 8), gem, 0.026, 0.01, 0.004);
+    pin.position.set(-0.084, 0.129, -0.092);
+    pin.rotation.set(0, -2.38, 0.22);
+    vrm.humanoid.getRawBoneNode('head').add(pin);
+  }
+}
+
 // A new VRM is parsed for each resident so expressions, skeletons and memories never
 // share animation state. Only the immutable network bytes are shared.
 export async function loadAvatar(id) {
-  const bytes = await dataFor(avatarKind(id));
+  const kind = avatarKind(id);
+  const bytes = await dataFor(kind);
   const loader = new GLTFLoader();
   loader.register((parser) => new VRMLoaderPlugin(parser));
   const gltf = await loader.parseAsync(bytes, '');
@@ -82,6 +149,9 @@ export async function loadAvatar(id) {
   const size = ({ wenxi: 1.67, shiyi: 1.82, post: 1.72, 'forest-post': 1.69 }[id] || 1.74) / height;
   vrm.scene.scale.setScalar(size);
   vrm.scene.position.y = -box.min.y * size;
+  vrm.gait = createGait(vrm);
+  vrm.gripOffset = kind === 'muse' ? 0.128 : 0.078;
+  addKeepsake(vrm, id);
   return vrm;
 }
 
@@ -94,7 +164,7 @@ export function animateAvatar(vrm, dt, state, group, clock) {
     const node = bones.getNormalizedBoneNode(bone);
     if (node) node.rotation.set(x, y, z);
   };
-  const { stride, seed, listening } = state;
+  const { seed, listening } = state;
   const breath = Math.sin(clock * 1.72),
     idle = 1 - motion,
     sway = Math.sin(clock * 0.83 + (seed % 11));
@@ -111,28 +181,15 @@ export function animateAvatar(vrm, dt, state, group, clock) {
       )
     : 0.08 * sway * idle;
   state.heading = THREE.MathUtils.damp(state.heading, turn, 8, dt);
-  const heading = state.heading,
-    swing = Math.cos(stride) * motion;
-  const hips = bones.getNormalizedBoneNode('hips');
-  if (hips) {
-    state.restX ??= hips.position.x;
-    hips.position.x = state.restX + weight * 0.4 + 0.024 * Math.sin(stride) * motion;
-  }
-  set('hips', 0.015, -0.076 * swing, weight + 0.025 * motion * Math.sin(stride));
+  const heading = state.heading;
+  const { arms: swing, sway: balance } = vrm.gait(group, state, dt, weight);
   for (const [side, sign] of [
     ['left', 1],
     ['right', -1],
   ]) {
-    const cycle = stride + (sign === 1 ? 0 : Math.PI);
-    const lift = Math.max(0, -Math.sin(cycle)) * motion;
-    const thigh = -0.335 * Math.cos(cycle) * motion - 0.29 * lift;
-    const knee = 0.065 + 0.53 * lift + 0.06 * motion;
-    set(side + 'UpperLeg', thigh - 0.036, sign * 0.066, -weight - sign * 0.085);
-    set(side + 'LowerLeg', knee);
-    set(side + 'Foot', -thigh - knee + 0.036 + lift * 0.19, 0, sign * 0.025);
     const right = sign < 0;
     const handTalk = gesture * (right ? 1 : 0.28);
-    const relaxed = idle * (right ? 0.1 : 0.22);
+    const relaxed = idle * (right ? 0.1 : 0.22) * (1 - carry);
     const raise = right ? posing : 0;
     set(
       side + 'Shoulder',
@@ -142,15 +199,25 @@ export function animateAvatar(vrm, dt, state, group, clock) {
     );
     set(
       side + 'UpperArm',
-      sign * 0.235 * swing - 0.07 - 0.58 * carry - 0.94 * embrace - 0.22 * handTalk - 0.86 * raise,
+      -sign * 0.37 * swing * (1 - carry) -
+        0.028 +
+        0.58 * carry +
+        1.1 * embrace +
+        0.22 * handTalk +
+        0.86 * raise,
       -sign * (0.06 + embrace * 0.19 + 0.16 * handTalk + raise * 0.22),
       sign *
-        (1.345 + 0.022 * breath - 0.64 * embrace - 0.32 * raise - 0.13 * handTalk - 0.13 * carry),
+        (1.345 +
+          0.022 * breath -
+          0.64 * embrace -
+          0.32 * raise -
+          0.13 * handTalk -
+          vrm.gripOffset * carry),
     );
     set(
       side + 'LowerArm',
       -0.06,
-      -sign * (0.18 + relaxed + 0.7 * handTalk + 0.32 * carry + 0.9 * raise + 0.16 * embrace),
+      -sign * (0.18 + relaxed + 0.7 * handTalk + 0.49 * carry + 0.9 * raise + 0.16 * embrace),
       sign * 0.035,
     );
     set(
@@ -162,20 +229,20 @@ export function animateAvatar(vrm, dt, state, group, clock) {
     for (const finger of ['Index', 'Middle', 'Ring', 'Little']) {
       const closed = ['Ring', 'Little'].includes(finger);
       const curl =
-        (0.18 + (closed ? 0.13 : 0) + carry * 0.2) * (1 - raise) + (closed ? 1.12 : 0) * raise;
+        (0.23 + (closed ? 0.14 : 0) + carry * 0.15) * (1 - raise) + (closed ? 1.12 : 0) * raise;
       for (const section of ['Proximal', 'Intermediate', 'Distal'])
         set(side + finger + section, 0, 0, sign * curl);
     }
   }
   set(
     'spine',
-    0.009 * breath + 0.032 * motion,
+    0.009 * breath - 0.043 * motion,
     0.095 * swing + heading * 0.16,
     -weight * 0.67 + 0.018 * idle * sway,
   );
   set(
     'chest',
-    -0.022 - 0.018 * breath - 0.068 * embrace + 0.032 * listening,
+    0.015 - 0.015 * breath + 0.035 * embrace - 0.02 * listening,
     0.05 * swing + heading * 0.16,
     -0.024 * gesture,
   );
@@ -203,14 +270,9 @@ export function animateAvatar(vrm, dt, state, group, clock) {
   // Small secondary motion relative to each strand's authored rest orientation.
   for (const { node, rest, skirt } of vrm.accents) {
     node.quaternion.copy(rest);
-    node.rotateX(
-      skirt
-        ? 0.043 * motion * Math.sin(stride - 0.6)
-        : 0.028 * Math.sin(clock * 1.9) + 0.052 * motion * Math.sin(stride - 0.4),
-    );
+    node.rotateX(skirt ? 0.009 * balance : 0.028 * Math.sin(clock * 1.9) + 0.036 * balance);
     node.rotateZ(
-      (skirt ? 0.012 : 0.035) * Math.sin(clock * 1.2 + node.position.x * 8) +
-        0.02 * motion * Math.cos(stride),
+      (skirt ? 0.012 : 0.035) * Math.sin(clock * 1.2 + node.position.x * 8) + 0.012 * swing,
     );
   }
   vrm.update(dt);

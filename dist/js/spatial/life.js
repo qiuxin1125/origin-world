@@ -20,7 +20,7 @@ export const places = {
 
 export function destination(meeting, actorId) {
   const [, x, z] = places[meeting.worldId][meeting.place];
-  return [x + (meeting.pair[0] === actorId ? -0.73 : 0.73), z];
+  return [x + ((meeting.pair[0] === actorId) !== Boolean(meeting.reverse) ? -0.73 : 0.73), z];
 }
 export const meetingFor = (state, id) => state.meetings.find((m) => m.pair.includes(id));
 export const otherId = (meeting, id) => meeting.pair.find((x) => x !== id);
@@ -75,6 +75,7 @@ export function choosePartner(state, now) {
       const bond = a.bonds[b.id];
       const mutual = a.social.interests.filter((x) => b.social.interests.includes(x)).length;
       const score =
+        (bond?.promise?.due <= now ? 30 : 0) +
         mutual * 2 +
         Math.min(bond?.visits || 0, 3) -
         distance * 0.32 -
@@ -92,7 +93,10 @@ export function planTurn(state, m) {
     partner = people(state, otherId(m, from));
   const where = places[m.worldId];
   const bond = actor.bonds?.[partner.id];
+  const appointment =
+    bond?.worldId === m.worldId && where[bond.promise?.place] ? bond.promise : null;
   const score = (k) =>
+    (appointment?.place === k ? 15 : 0) +
     (topics[k].test(actor.goal) ? 3 : 0) +
     (topics[k].test(bond?.lastWords || '') ? 1 : 0) -
     (k === bond?.place ? 6 : 0);
@@ -101,6 +105,7 @@ export function planTurn(state, m) {
     task === 'invite' &&
     bond?.worldId === m.worldId &&
     options.length > 1 &&
+    !appointment &&
     options.includes(bond.place)
   )
     options.splice(options.indexOf(bond.place), 1);
@@ -142,6 +147,10 @@ export function planTurn(state, m) {
       task === 'invite'
         ? '我想去' + where[choice][0] + '，一起吗？'
         : '在这里，我最在意的是' + where[m.place][3] + '。你呢？';
+  if (task === 'invite' && appointment) {
+    choices = [appointment.place];
+    text = '还记得我们约好去' + where[appointment.place][0] + '吗？一起去把这件事做完吧。';
+  }
   const context =
     personalContext(state, actor, partner) +
     '\n地点代码和可见事物 ' +
@@ -189,7 +198,8 @@ export function personalContext(state, actor, partner) {
     '。对面是' +
     (partner.id === 'self' ? '来访者' : partner.name) +
     '。' +
-    (bond
+    (bond?.promise ? '还有一个约定，去' + bond.promise.label + '。' : '') +
+    (bond?.visits
       ? '和这个人曾经同行' +
         bond.visits +
         '次，上次去了' +
@@ -323,7 +333,12 @@ export function actLife(type, p, state, time, { id, witnessedEvent }) {
     });
     for (const actor of [a, b]) {
       const partner = otherId(m, actor.id);
+      const previous = actor.bonds[partner];
+      const honored = previous?.worldId === m.worldId && previous.promise?.place === m.place;
       actor.bonds[partner] = {
+        ...previous,
+        closeness: Math.min(100, (previous?.closeness || 0) + (honored ? 7 : 2)),
+        ...(honored ? { kept: (previous.kept || 0) + 1, promise: null } : {}),
         visits: (actor.bonds[partner]?.visits || 0) + 1,
         place: m.place,
         lastAt: time,
@@ -392,6 +407,7 @@ export function actLife(type, p, state, time, { id, witnessedEvent }) {
     advance(m, 'decide', 2400);
   } else {
     speech('agreement');
+    m.reverse = pos(state, a.id)[0] > pos(state, b.id)[0];
     advance(m, 'walk', 1800);
   }
   return {};

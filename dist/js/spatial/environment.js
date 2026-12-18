@@ -1,3 +1,4 @@
+import { worldLayout } from './navigation.js';
 import * as THREE from '../../vendor/three/three.module.js';
 
 const palette = {
@@ -981,7 +982,7 @@ function furnishGallery(group) {
     ).rotation.set(0.35, a, 0.46);
   }
 }
-function makeOrigin(group, interactions, colliders) {
+function makeOrigin(group, interactions) {
   const plaster = material(palette.plaster, { map: surfaceTexture('stone') }),
     wood = material(palette.wood),
     lightWood = material(palette.woodLight),
@@ -1059,20 +1060,12 @@ function makeOrigin(group, interactions, colliders) {
   box(door, 2.2, 0.045, 0.1, 1.23, 1.05, 0, pine);
   cylinder(door, 0.025, 0.025, 0.36, 2.14, 1.43, 0.15, gold, 12).rotation.z = Math.PI / 2;
   interactions.push({ id: 'door', kind: 'door', label: '推开会客厅的门', mesh: door, radius: 3.3 });
-  colliders.push(
-    { minX: -7.2, maxX: -6.8, minZ: -6.2, maxZ: 7.2 },
-    { minX: -7, maxX: 7, minZ: -6.2, maxZ: -5.8 },
-    { minX: -7, maxX: -1.28, minZ: 6.8, maxZ: 7.2 },
-    { minX: 1.28, maxX: 7, minZ: 6.8, maxZ: 7.2 },
-    { minX: -1.25, maxX: 1.25, minZ: 6.86, maxZ: 7.18, id: 'door' },
-  );
   const table = new THREE.Group();
   group.add(table);
   box(table, 3.6, 0.16, 1.6, -2.2, 0.92, 0.3, lightWood);
   [-3.65, -0.75].forEach((x) =>
     [-0.24, 0.84].forEach((z) => box(table, 0.12, 0.9, 0.12, x, 0.43, z, wood)),
   );
-  colliders.push({ minX: -4.05, maxX: -0.35, minZ: -0.55, maxZ: 1.15 });
   // A tangible photograph, lying on the table. Main controls a separate held copy.
   const photo = new THREE.Group();
   photo.position.set(-2.55, 1.014, 0.4);
@@ -1140,12 +1133,6 @@ function makeOrigin(group, interactions, colliders) {
   }
   bench(group, 2.8, 2.4, Math.PI, '#91afb2');
   bench(group, 5.4, 0.5, -Math.PI / 2, '#d4b5be');
-  colliders.push(
-    { minX: 2, maxX: 3.6, minZ: 2.08, maxZ: 2.73 },
-    { minX: 5.07, maxX: 5.73, minZ: -0.3, maxZ: 1.3 },
-    { minX: 3.34, maxX: 4.46, minZ: 0.94, maxZ: 2.06 },
-    { minX: 3.1, maxX: 5.1, minZ: -4.19, maxZ: -3.61 },
-  );
   const roundTable = cylinder(group, 0.6, 0.6, 0.1, 3.9, 0.63, 1.5, material('#e1e7df'), 24);
   cylinder(group, 0.08, 0.14, 0.57, 3.9, 0.31, 1.5, wood, 12);
   cylinder(group, 0.12, 0.09, 0.18, 3.74, 0.77, 1.5, material('#f0dec0'), 16);
@@ -1202,7 +1189,6 @@ function makeOrigin(group, interactions, colliders) {
   });
   const pathStone = material('#e1e7df');
   for (let i = 0; i < 9; i++) box(group, 1.2, 0.055, 0.85, -10.5, 0.025, 8 - i * 2.15, pathStone);
-  colliders.push({ minX: 9.7, maxX: 12.3, minZ: -16.6, maxZ: -14.1 });
   return {
     door,
     photo,
@@ -1244,7 +1230,7 @@ function bookcase(parent, x, z, w = 3.2) {
     }
   }
 }
-function makeTide(group, interactions, colliders) {
+function makeTide(group, interactions) {
   enrichGround(group);
   floorTiles(group, 0, -0.5, 14, 15);
   const plaster = material('#eef3f0'),
@@ -1267,11 +1253,6 @@ function makeTide(group, interactions, colliders) {
   box(group, 3.9, 0.15, 1.9, -2.3, 0.9, -1.6, material('#c7d6cf'));
   [-3.8, -0.8].forEach((x) =>
     [-2.2, -1].forEach((z) => box(group, 0.12, 0.86, 0.12, x, 0.43, z, wood)),
-  );
-  colliders.push(
-    { minX: -4.3, maxX: -0.25, minZ: -2.6, maxZ: -0.55 },
-    { minX: -7.2, maxX: -6.8, minZ: -8, maxZ: 8 },
-    { minX: -7, maxX: 7, minZ: -8.2, maxZ: -7.4 },
   );
   for (let i = 0; i < 5; i++) {
     const paper = box(
@@ -1339,12 +1320,12 @@ function makeTide(group, interactions, colliders) {
     rubbing,
     portals: [entrance],
     waypoints: {
-      table: [-0.1, -0.4],
+      table: [-0.1, 0.1],
       frame: [2.2, -5],
       door: [0.4, 5.5],
       shore: [8.4, -3],
       route: [
-        [-0.1, -0.4],
+        [-0.1, 0.1],
         [2.2, -5],
         [5.5, -1.1],
         [0.4, 5.5],
@@ -1352,7 +1333,7 @@ function makeTide(group, interactions, colliders) {
     },
   };
 }
-function makeForest(group, interactions, colliders) {
+function makeForest(group, interactions) {
   enrichGround(group, true);
   const wood = material('#a9bdb7'),
     green = material('#87a4a0');
@@ -1405,12 +1386,6 @@ function makeForest(group, interactions, colliders) {
     mesh: entrance,
     radius: 3.6,
   });
-  colliders.push(
-    { minX: -2.5, maxX: 1.7, minZ: -1.9, maxZ: -0.1 },
-    { minX: -4.7, maxX: -4.3, minZ: -5.5, maxZ: 3.5 },
-    { minX: 4.3, maxX: 4.7, minZ: -5.5, maxZ: 3.5 },
-    { minX: -4.5, maxX: 4.5, minZ: -5.7, maxZ: -5.2 },
-  );
   for (let i = 0; i < 9; i++)
     tree(group, 8 + (i % 2) * 3, -16 + i * 3.6, 0.9 + (i % 3) * 0.14, true);
   plant(group, -3.6, 2.5, 1.3);
@@ -1514,8 +1489,8 @@ function batchArchitecture(group) {
 export function createEnvironment(worldId = 'origin') {
   const group = new THREE.Group();
   group.name = 'world-' + worldId;
-  const interactables = [],
-    colliders = [];
+  const interactables = [];
+  const { colliders, bounds } = worldLayout(worldId);
   const background = worldId === 'forest' ? '#d4e0da' : worldId === 'tide' ? '#d3e5e7' : '#dce9e9';
   const fog = background;
   pastelSky(group, worldId === 'forest');
@@ -1544,10 +1519,10 @@ export function createEnvironment(worldId = 'origin') {
   flowerGarden(group, worldId === 'forest');
   const objects =
     worldId === 'tide'
-      ? makeTide(group, interactables, colliders)
+      ? makeTide(group, interactables)
       : worldId === 'forest'
-        ? makeForest(group, interactables, colliders)
-        : makeOrigin(group, interactables, colliders);
+        ? makeForest(group, interactables)
+        : makeOrigin(group, interactables);
   interactables.forEach((item) => {
     item.mesh.userData.interactionId = item.id;
     item.mesh.traverse((child) => {
@@ -1565,7 +1540,7 @@ export function createEnvironment(worldId = 'origin') {
       worldId === 'origin'
         ? { x: 0, y: 1.65, z: 12, yaw: 0, pitch: -0.03 }
         : { x: 0, y: 1.65, z: 7, yaw: 0, pitch: -0.03 },
-    bounds: { minX: -14, maxX: 15, minZ: -19, maxZ: 15 },
+    bounds,
     colliders,
     interactables,
     waypoints: objects.waypoints,

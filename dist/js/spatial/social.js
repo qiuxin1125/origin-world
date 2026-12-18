@@ -167,7 +167,7 @@ export function performSocialAction(type, payload, state, time, helpers) {
   const eventFor = (type, author, text, extra = {}) =>
     witnessedEvent(state, time, type, author, text, { witnessIds: [author.id], ...extra });
   if (type === 'setSocialEnabled') {
-    if (typeof payload.enabled !== 'boolean') throw new Error('请选择是否推进本地托管演示。');
+    if (typeof payload.enabled !== 'boolean') throw new Error('请选择是否开启居民自主行动。');
     if (state.socialSettings.enabled === payload.enabled)
       return { changed: false, enabled: payload.enabled };
     if (!payload.enabled) state.socialSettings.pausedAt = time;
@@ -177,7 +177,11 @@ export function performSocialAction(type, payload, state, time, helpers) {
         m.due += elapsed;
         m.until += elapsed;
       }
-      for (const a of state.actors) if (a.socialIntent) a.socialIntent.expiresAt += elapsed;
+      for (const a of state.actors) {
+        if (a.socialIntent) a.socialIntent.expiresAt += elapsed;
+        if (a.availableAt) a.availableAt += elapsed;
+        for (const bond of Object.values(a.bonds)) if (bond.promise) bond.promise.due += elapsed;
+      }
       delete state.socialSettings.pausedAt;
     }
     state.socialSettings.enabled = payload.enabled;

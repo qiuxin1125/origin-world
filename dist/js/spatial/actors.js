@@ -105,6 +105,44 @@ function disposeGroup(group) {
   group.removeFromParent();
 }
 
+// A separate prop travels with the resident after a handoff. Its local X
+// axis follows the line joining the two grips even as the torso turns.
+function carriedPrint(group, avatar) {
+  const card = new THREE.Group();
+  card.name = 'resident-photo';
+  const map = new THREE.TextureLoader().load(
+    new URL('../../assets/tide.webp', import.meta.url).href,
+    () => {
+      image.visible = true;
+    },
+  );
+  map.colorSpace = THREE.SRGBColorSpace;
+  mesh(card, new THREE.BoxGeometry(1, 0.27, 0.005), material('#f1eadb'), [0, 0.045, 0]);
+  const image = mesh(
+    card,
+    new THREE.PlaneGeometry(0.91, 0.215),
+    new THREE.MeshBasicMaterial({ map }),
+    [0, 0.058, 0.003],
+  );
+  image.visible = false;
+  group.add(card);
+  const a = new THREE.Vector3(),
+    b = new THREE.Vector3(),
+    x = new THREE.Vector3(1, 0, 0);
+  const left = avatar.humanoid.getNormalizedBoneNode('leftIndexProximal');
+  const right = avatar.humanoid.getNormalizedBoneNode('rightIndexProximal');
+  return (visible) => {
+    card.visible = visible;
+    if (!visible) return;
+    group.worldToLocal(left.getWorldPosition(a));
+    group.worldToLocal(right.getWorldPosition(b));
+    card.position.lerpVectors(a, b, 0.5);
+    card.scale.x = THREE.MathUtils.clamp(a.distanceTo(b) - 0.014, 0.36, 0.48);
+    card.quaternion.setFromUnitVectors(x, a.sub(b).normalize());
+    card.rotateX(-0.36);
+  };
+}
+
 export function createActor({ id, name = '来客', position = [0, 0], owned = false } = {}) {
   const group = new THREE.Group();
   group.name = `actor-${id || name}`;
@@ -121,12 +159,11 @@ export function createActor({ id, name = '来客', position = [0, 0], owned = fa
   );
   waiting.add(glow);
   group.add(waiting);
-  let avatar = null;
+  let avatar = null,
+    print = null;
   let disposed = false;
   const seed = Array.from(id).reduce((n, c) => (n * 31 + c.codePointAt(0)) >>> 0, 7);
   let phase = (seed % 997) * 0.031;
-  let previousX = group.position.x,
-    previousZ = group.position.z;
   const grounding = new THREE.Mesh(
     new THREE.PlaneGeometry(1.05, 0.72),
     new THREE.ShaderMaterial({
@@ -140,12 +177,12 @@ export function createActor({ id, name = '来客', position = [0, 0], owned = fa
     }),
   );
   grounding.rotation.x = -Math.PI / 2;
-  grounding.position.y = 0.044;
+  grounding.position.y = 0.003;
   grounding.raycast = () => {};
   group.add(grounding);
-  let baseY = 0;
   const animation = {
-    stride: 0,
+    groundY: 0,
+    walking: false,
     listening: 0,
     heading: 0,
     seed,
@@ -163,7 +200,6 @@ export function createActor({ id, name = '来客', position = [0, 0], owned = fa
         return null;
       }
       avatar = loaded;
-      baseY = avatar.scene.position.y;
       group.add(avatar.scene);
       disposeGroup(waiting);
       group.userData.avatarReady = true;
@@ -180,6 +216,7 @@ export function createActor({ id, name = '来客', position = [0, 0], owned = fa
     dt,
     {
       walking = false,
+      groundY = 0,
       talking = false,
       listening = false,
       carrying = false,
@@ -190,10 +227,9 @@ export function createActor({ id, name = '来客', position = [0, 0], owned = fa
   ) {
     const step = Math.min(0.05, Math.max(0, dt));
     phase += step;
-    const distance = Math.hypot(group.position.x - previousX, group.position.z - previousZ);
-    previousX = group.position.x;
-    previousZ = group.position.z;
-    if (walking && distance < 0.25) animation.stride += (distance * Math.PI * 2) / 1.12;
+    animation.walking = walking;
+    animation.groundY = groundY;
+    grounding.position.y = groundY + 0.003;
     const ease = 1 - Math.exp(-step * 9);
     for (const [key, value] of Object.entries({
       motion: walking ? 1 : 0,
@@ -206,12 +242,9 @@ export function createActor({ id, name = '来客', position = [0, 0], owned = fa
       animation[key] += (value - animation[key]) * ease;
     animation.lookAt = lookAt;
     if (avatar) {
-      avatar.scene.position.y =
-        baseY +
-        0.031 +
-        0.002 * Math.sin(phase * 1.77) -
-        0.017 * animation.motion * Math.cos(animation.stride * 2);
       animateAvatar(avatar, step, animation, group, phase);
+      if (carrying && !print) print = carriedPrint(group, avatar);
+      print?.(carrying && animation.carry > 0.72);
     } else {
       waiting.rotation.y += step * 0.7;
       glow.material.opacity = 0.35 + Math.sin(phase * 2) * 0.2;

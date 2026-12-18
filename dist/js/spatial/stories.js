@@ -63,7 +63,7 @@ export function prose(events) {
             alternative: '换了个主意',
             agreement: '应了下来',
             decline: '婉拒了邀请',
-            reflection: '又说',
+            reflection: e.episodeId ? '回答' : '又说',
             reply: '回答',
             recognition: '认出了来客',
           }[e.type] || '说';
@@ -84,6 +84,7 @@ export function collectStories(state, from) {
     let key = e.meetingId,
       extra = [],
       title,
+      followUpId,
       photoId = e.photoId;
     if (key) {
       const name = placeName(e);
@@ -101,6 +102,7 @@ export function collectStories(state, from) {
       if (!source) continue;
       const previous = state.chapters.findLast(
         (c) =>
+          (!source.chapterId || c.previousId === source.chapterId) &&
           c.kind === 'talk' &&
           c.worldId === e.worldId &&
           c.actorIds.includes(e.actorId) &&
@@ -109,6 +111,7 @@ export function collectStories(state, from) {
           c.sourceEventIds.length < 14,
       );
       key = previous?.key || source.id;
+      followUpId = source.chapterId;
       title = previous?.title || '“' + excerpt(source.text, 16) + '”';
       extra = [source];
     } else if (e.type === 'mount') {
@@ -145,7 +148,7 @@ export function collectStories(state, from) {
       ? null
       : state.chapters.findLast(
           (c) =>
-            c.kind === 'meeting' &&
+            ['meeting', 'life'].includes(c.kind) &&
             e.meetingId &&
             c.participants?.includes(pair?.actorId) &&
             c.participants.includes(pair?.to),
@@ -156,7 +159,8 @@ export function collectStories(state, from) {
       .filter((x) => ids.has(x.id) || (e.meetingId && x.meetingId === e.meetingId));
     const paragraphs = prose(related);
     const chapter = {
-      previousId: existing?.previousId || previous?.id || null,
+      ...(e.background ? { background: true, catchUp: !!e.catchUp, episodeTag: '后续' } : {}),
+      previousId: existing?.previousId || followUpId || previous?.id || null,
       participants: pair ? [pair.actorId, pair.to] : null,
       id: 'life-' + key,
       key,
@@ -190,6 +194,7 @@ export function arrange(events) {
   const first = events[0],
     last = events.at(-1);
   if (!first) return '';
+  if (first.episodeId) return prose(events).join('\n\n');
   if (first.type === 'proposal' && events.some((e) => e.type === 'speech'))
     return prose(events).join('\n\n');
   if (first.type !== 'proposal') {
@@ -262,8 +267,9 @@ export function exportStory(chapter, events) {
     '《' + chapter.title + '》',
     '源界 · ' + new Date(chapter.updatedAt).toLocaleString('zh-CN'),
     storyText(chapter, events),
-    chapter.edition?.kind === 'model' ? '依据现场记录，由本机模型改写' : '依据现场记录整理',
-    '—— 现场记录 ——',
+    (chapter.catchUp ? '离线推演' : chapter.background ? '后台记录' : '现场记录') +
+      (chapter.edition?.kind === 'model' ? ' · 本机模型改写' : ' · 纪实整理'),
+    chapter.catchUp ? '—— 推演记录 ——' : '—— 现场记录 ——',
     ...events.map(
       (e) => new Date(e.time).toLocaleString('zh-CN') + ' · ' + e.actorName + '  ' + e.text,
     ),
