@@ -3,6 +3,9 @@ import { fileURLToPath } from 'node:url';
 
 const weights = fileURLToPath(new URL('./.runtime/qwen.gguf', import.meta.url));
 const tasks = {
+  later:
+    '你正在和同伴商量接下来的事。依自己的兴趣、亲历和眼下的约定选一个决定，用一句具体的口语给对方回应。不要代替别人说话。',
+  note: '你正独处。结合自己眼前的事和目标，写一行个人手记。不要出现对话、署名、旁观者或没有发生的经历。',
   invite:
     '选一处你此刻真想去的地方。邀请必须说出所选地点的中文名称并用问句结尾。不要编故事或虚构照片内容，换个方式接续上次对话。',
   answer:
@@ -121,23 +124,29 @@ export function inferenceAPI(load = loadModel) {
     if (!validTask(body)) return reply(422);
     if (!(await ready)) return reply(503);
     if (pending >= 3) return reply(429);
+    try {
+      reply(200, await infer(body, res));
+    } catch {
+      reply(503);
+    }
+  }
+  async function infer(body, res) {
+    if (!generate || pending >= (res ? 3 : 1) || !validTask(body)) return null;
     pending++;
     const abort = new AbortController();
     const timer = setTimeout(() => abort.abort(), 35000);
-    res.once('close', () => abort.abort());
+    res?.once('close', () => abort.abort());
     const job = queue.then(() => {
       abort.signal.throwIfAborted();
       return generate(body, abort.signal);
     });
     queue = job.catch(() => {});
     try {
-      reply(200, await job);
-    } catch {
-      reply(503);
+      return await job;
     } finally {
       clearTimeout(timer);
       pending--;
     }
   }
-  return { handle, ready };
+  return { handle, ready, infer };
 }

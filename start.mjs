@@ -4,7 +4,15 @@ import { resolve, extname, sep, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { inferenceAPI } from './inference.mjs';
+import { createWorldService } from './world-service.mjs';
 const ai = inferenceAPI();
+const worlds = createWorldService({
+  directory:
+    process.env.ORIGIN_DATA_DIR || fileURLToPath(new URL('./.runtime/worlds', import.meta.url)),
+  infer: ai.infer,
+});
+setInterval(() => worlds.tick(), 5000).unref();
+worlds.tick();
 ai.ready.then((ok) => console.log(ok ? '本机语言模型已就绪' : '当前使用本地行为策略'));
 const root = resolve(dirname(fileURLToPath(import.meta.url)), 'dist');
 const port = Number(process.env.PORT || 4173);
@@ -18,6 +26,7 @@ const mime = {
 };
 const server = createServer(async (req, res) => {
   try {
+    if (req.url === '/api/world') return await worlds.handle(req, res);
     if (req.url?.startsWith('/api/')) return await ai.handle(req, res);
     if (!['GET', 'HEAD'].includes(req.method)) {
       res.writeHead(405, { Allow: 'GET, HEAD' }).end();
