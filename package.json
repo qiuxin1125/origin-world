@@ -1,8 +1,17 @@
 {
-  "name": "origin-world-atlas",
-  "version": "0.1.0",
+  "name": "origin-world",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=20" },
-  "scripts": { "start": "node start.mjs", "test": "node --test tests/*.test.mjs" }
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node start.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "setup:model": "node setup-model.mjs"
+  },
+  "optionalDependencies": {
+    "node-llama-cpp": "3.22.4"
+  }
 }

@@ -1,3 +1,4 @@
+import { worldLayout } from './navigation.js';
 import * as THREE from '../../vendor/three/three.module.js';
 
 const palette = {
@@ -407,8 +408,13 @@ function bench(parent, x, z, angle = 0, color = '#abc0c3') {
   const frame = material('#d7ddd3', { metalness: 0.25, roughness: 0.4 }),
     upholstery = material(color, { roughness: 0.9 });
   box(g, 1.6, 0.1, 0.63, 0, 0.43, 0, frame);
-  const seat = ball(g, 0.5, 0, 0.53, 0, upholstery, [1.56, 0.17, 0.6]);
-  const back = ball(g, 0.5, 0, 0.97, -0.27, upholstery, [1.55, 0.76, 0.16]);
+  for (const x of [-0.39, 0.39]) {
+    ball(g, 0.5, x, 0.52, 0, upholstery, [0.86, 0.19, 0.63]);
+    ball(g, 0.5, x, 0.86, -0.27, upholstery, [0.86, 0.78, 0.23]).rotation.x = -0.14;
+    ball(g, 0.04, x, 0.87, -0.157, frame, [1, 1, 0.48], false);
+  }
+  for (const x of [-0.7, 0.7]) cylinder(g, 0.024, 0.024, 0.61, x, 0.8, -0.31, frame, 10);
+  box(g, 1.52, 0.045, 0.06, 0, 1.096, -0.32, frame);
   for (const xx of [-0.66, 0.66]) {
     for (const zz of [-0.23, 0.23]) cylinder(g, 0.026, 0.04, 0.43, xx, 0.22, zz, frame, 8);
     curveTube(
@@ -433,16 +439,27 @@ function frameStand(parent, x, z, text) {
   return stand;
 }
 function water(parent, color = '#91bfc8') {
-  const uniforms = { time: { value: 0 }, sea: { value: new THREE.Color(color) } };
+  const uniforms = {
+    panorama: { value: imageTexture('archipelago') },
+    time: { value: 0 },
+    sea: { value: new THREE.Color(color) },
+  };
   const shader = new THREE.ShaderMaterial({
     uniforms,
     vertexShader:
       'varying vec3 p; varying vec3 w; void main(){p=position;w=(modelMatrix*vec4(position,1.0)).xyz; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
-    fragmentShader: `uniform float time;uniform vec3 sea;varying vec3 p;varying vec3 w;
+    fragmentShader: `uniform sampler2D panorama;uniform float time;uniform vec3 sea;varying vec3 p;varying vec3 w;
       float noise(vec2 q){return sin(q.x*.7+sin(q.y*.3+time*.18))*sin(q.y*.54-time*.15);}
       void main(){vec3 v=normalize(cameraPosition-w);float fres=pow(1.0-max(v.y,0.0),2.4);
         float n=noise(p.xy);float ripple=pow(max(0.0,sin(p.x*.75+p.y*.95+n*2.1-time*.5)),28.0);
-        vec3 c=mix(sea*.85,vec3(.18,.39,.56),fres*.8)+vec3(.16,.19,.18)*ripple*(1.0-fres)*.4;
+        float angle=atan(-v.x,v.z)/3.14159265+.54;
+        float chop=noise(p.xy*3.1+time*.23)*.7+noise(p.xy*6.3)*.3;
+        float h=clamp(.17+v.y*.74+(n*.035+chop*.073)*smoothstep(.0,.09,v.y),.16,.95);
+        vec3 reflection=texture2D(panorama,vec2(fract(angle+.009*chop),h)).rgb;
+        float glitter=pow(max(0.,sin(p.y*6.2+n*5.2+chop*3.5-time*.7)),14.);
+        float fade=smoothstep(.008,.06,v.y);
+        vec3 c=mix(sea*(.74+.12*n),reflection,.29+.59*fres);
+        c+=vec3(.45,.44,.38)*(glitter*smoothstep(-.25,.84,chop)+ripple*.17)*fade;
         gl_FragColor=vec4(c,1.0);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
@@ -458,62 +475,30 @@ function water(parent, color = '#91bfc8') {
 function pastelSky(parent, forest = false) {
   const skyMaterial = new THREE.ShaderMaterial({
     uniforms: {
-      zenith: { value: new THREE.Color(forest ? '#a8cbdc' : '#8cbfe0') },
-      horizon: { value: new THREE.Color('#c5deef') },
+      panorama: { value: imageTexture('archipelago') },
+      haze: { value: forest ? 0.22 : 0.06 },
     },
-    vertexShader:
-      'varying vec3 direction;void main(){direction=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
-    fragmentShader: `uniform vec3 zenith;uniform vec3 horizon;varying vec3 direction;void main(){vec3 d=normalize(direction);float h=smoothstep(-.06,.48,d.y);vec3 c=mix(horizon,zenith,h);float sun=pow(max(dot(d,normalize(vec3(-.45,.48,.65))),0.0),62.0);c+=vec3(.13,.12,.085)*sun;gl_FragColor=vec4(c,1.0);
-#include <tonemapping_fragment>
-#include <colorspace_fragment>}`,
+    vertexShader: `varying vec3 direction;
+      void main(){direction=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}`,
+    fragmentShader: `uniform sampler2D panorama;uniform float haze;varying vec3 direction;
+      void main(){
+        vec3 d=normalize(direction);
+        float u=fract(atan(d.x,-d.z)/3.14159265+.54);
+        float v=.17+asin(d.y)*.87;
+        vec3 c=texture2D(panorama,vec2(u,clamp(v,.01,.995))).rgb;
+        c=mix(c,vec3(.17,.43,.85),smoothstep(.85,1.35,v));
+        c=mix(c,vec3(.78,.89,.97),haze+.16*(1.-smoothstep(.0,.08,d.y)));
+        gl_FragColor=vec4(c,1.);
+        #include <colorspace_fragment>
+      }`,
     side: THREE.BackSide,
     depthWrite: false,
     fog: false,
     toneMapped: false,
   });
-  const sky = new THREE.Mesh(new THREE.SphereGeometry(190, 32, 24), skyMaterial);
+  const sky = new THREE.Mesh(new THREE.SphereGeometry(190, 48, 32), skyMaterial);
   sky.renderOrder = -10;
   parent.add(sky);
-}
-function clouds(parent) {
-  const cvs = document.createElement('canvas');
-  cvs.width = 512;
-  cvs.height = 256;
-  const ctx = cvs.getContext('2d');
-  for (let i = 0; i < 9; i++) {
-    const x = 75 + i * 43,
-      y = 130 + Math.sin(i * 2.1) * 18,
-      r = 40 + (i % 3) * 12;
-    const g = ctx.createRadialGradient(x, y, 1, x, y, r);
-    g.addColorStop(0, 'rgba(255,255,255,.5)');
-    g.addColorStop(0.55, 'rgba(255,255,255,.27)');
-    g.addColorStop(1, 'rgba(255,255,255,0)');
-    ctx.fillStyle = g;
-    ctx.fillRect(x - r, y - r, r * 2, r * 2);
-  }
-  const texture = new THREE.CanvasTexture(cvs);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  const cloudMat = new THREE.SpriteMaterial({
-    map: texture,
-    opacity: 0.94,
-    depthWrite: false,
-    fog: false,
-    color: '#ffffff',
-    toneMapped: false,
-  });
-  [
-    [-44, 27, -77, 50],
-    [37, 31, -96, 65],
-    [75, 22, -21, 46],
-    [-76, 21, 10, 55],
-    [28, 30, 92, 65],
-    [-49, 20, 73, 50],
-  ].forEach(([x, y, z, w]) => {
-    const cloud = new THREE.Sprite(cloudMat);
-    cloud.position.set(x, y, z);
-    cloud.scale.set(w, w * 0.4, 1);
-    parent.add(cloud);
-  });
 }
 function flowerGarden(parent, forest = false) {
   const beds = [
@@ -542,7 +527,7 @@ function flowerGarden(parent, forest = false) {
   const count = beds.length * perBed;
   const stems = new THREE.InstancedMesh(
     new THREE.CylinderGeometry(0.012, 0.016, 1, 5),
-    material('#7d9d88'),
+    material('#799b79'),
     count,
   );
   const leaves = new THREE.InstancedMesh(
@@ -551,12 +536,12 @@ function flowerGarden(parent, forest = false) {
     count,
   );
   const petals = new THREE.InstancedMesh(
-    new THREE.SphereGeometry(1, 7, 5),
+    new THREE.SphereGeometry(1, 5, 3),
     material('#fff4ed', { roughness: 0.72 }),
     count * 5,
   );
   const centers = new THREE.InstancedMesh(
-    new THREE.SphereGeometry(1, 7, 5),
+    new THREE.SphereGeometry(1, 5, 3),
     material('#d8bb77'),
     count,
   );
@@ -650,71 +635,6 @@ function driftingPetals(parent) {
     geometry.attributes.position.needsUpdate = true;
   };
 }
-function skyIslands(parent, tone = '#8eaab6') {
-  // Broad, layered coastlines replace the old cones and soften the distant horizon.
-  const coordinates = [
-    [-48, -69, 23, 13],
-    [-81, -94, 32, 18],
-    [55, -91, 32, 17],
-    [88, -40, 28, 12],
-    [-89, 29, 33, 12],
-    [48, 89, 37, 10],
-    [1, 57, 17, 8],
-  ];
-  coordinates.forEach(([x, z, r, h], index) => {
-    const rockMat = material('#a2b8bc', { roughness: 1, vertexColors: true });
-    const steps = 36,
-      vertices = [],
-      colors = [],
-      indices = [];
-    for (let row = 0; row <= steps; row++)
-      for (let col = 0; col <= steps; col++) {
-        const xx = (col / steps - 0.5) * 2,
-          zz = (row / steps - 0.5) * 2,
-          rad = Math.sqrt(xx * xx + zz * zz);
-        const ridge =
-          1 + Math.sin(xx * 9 + zz * 4 + index) * 0.12 + Math.sin(zz * 12 - xx * 3) * 0.07;
-        const shape = Math.max(0, 1 - rad * rad * ridge);
-        const hill =
-          shape > 0
-            ? Math.pow(shape, 1.55) *
-              (0.56 + 0.2 * Math.sin(xx * 6 + index) + 0.16 * Math.sin(zz * 7 - xx * 2))
-            : 0;
-        const yy = hill * h - 0.3;
-        vertices.push(x + xx * r, yy, z + zz * r * 0.68);
-        const color = new THREE.Color(yy < 0.7 ? '#cbd4c4' : yy < h * 0.27 ? '#a7baac' : '#9bafa9');
-        colors.push(color.r, color.g, color.b);
-      }
-    for (let row = 0; row < steps; row++)
-      for (let col = 0; col < steps; col++) {
-        const i = row * (steps + 1) + col;
-        indices.push(i, i + steps + 1, i + 1, i + 1, i + steps + 1, i + steps + 2);
-      }
-    const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
-    geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-    geometry.setIndex(indices);
-    geometry.computeVertexNormals();
-    const island = new THREE.Mesh(geometry, rockMat);
-    parent.add(island);
-    // Fine pale spires make the far shore feel inhabited without a hard silhouette.
-    if (index < 3) {
-      for (let i = 0; i < 4; i++) {
-        cylinder(
-          parent,
-          0.3,
-          0.55,
-          2.5 + (i % 3),
-          x + (i - 1.5) * 2.1,
-          h * (0.56 + 0.2 * Math.sin(index)) - 0.3 + (2.5 + (i % 3)) / 2,
-          z,
-          material('#dbe3e1'),
-          12,
-        );
-      }
-    }
-  });
-}
 function lantern(parent, x, y, z) {
   const dark = material('#355347'),
     shade = material('#eee1ad', { emissive: '#d8bb71', emissiveIntensity: 0.2 });
@@ -806,8 +726,7 @@ function lighthouse(parent, x, z) {
 }
 function surfaceTexture(kind) {
   if (kind === 'stone') {
-    const map = imageTexture('moon-marble').clone();
-    map.needsUpdate = true;
+    const map = imageTexture('moon-marble');
     map.wrapS = map.wrapT = THREE.RepeatWrapping;
     map.repeat.set(1, 1);
     return map;
@@ -911,7 +830,7 @@ function coastalTerrace(parent) {
 }
 function floorTiles(parent, x, z, w, d) {
   const tileMat = material('#f3f3ed', { roughness: 0.61, map: surfaceTexture('stone') });
-  const geom = new THREE.BoxGeometry(1.96, 0.045, 0.97),
+  const geom = new THREE.BoxGeometry(1.993, 0.045, 0.993),
     cols = Math.floor(w / 2),
     rows = Math.floor(d);
   const tiles = new THREE.InstancedMesh(geom, tileMat, cols * rows),
@@ -929,7 +848,141 @@ function floorTiles(parent, x, z, w, d) {
   parent.add(tiles);
   return tileMat;
 }
-function makeOrigin(group, interactions, colliders) {
+function furnishGallery(group) {
+  const trim = material('#bf9d64', { metalness: 0.25, roughness: 0.48 });
+  const oak = material('#ac8869'),
+    linen = material('#eee4d0'),
+    edge = material('#ede2c9');
+  // Recessed wall panels, low cornice and rails.
+  for (const y of [0.14, 0.27, 3.54, 3.7, 4.07]) {
+    box(group, 13.89, 0.05, 0.09, 0, y, -5.835, y === 0.27 || y === 3.54 ? trim : edge);
+  }
+  for (const x of [-6.25, -1.2, 0, 2.55, 5.25, 6.25]) {
+    box(group, 0.045, 3.16, 0.045, x, 1.91, -5.847, edge);
+  }
+  for (const x of [-3.65, 1.3, 3.8]) {
+    const y = x < 0 ? 3.13 : 3.44;
+    for (const i of [-0.4, 0.4]) box(group, 0.02, 0.22, 0.022, x + i, y + 0.09, -5.68, trim);
+    cylinder(group, 0.033, 0.033, 1.12, x, y, -5.61, trim, 10).rotation.z = Math.PI / 2;
+  }
+  // Slim brass pendant lights, warm glass and tiers of wisteria.
+  for (const [x, z, height] of [
+    [-2.9, -0.6, 2.62],
+    [3.75, 1.12, 2.78],
+    [-4.8, 4.8, 3.25],
+  ]) {
+    cylinder(group, 0.009, 0.009, 5.72 - height, x, (5.72 + height) / 2, z, trim, 8);
+    cylinder(group, 0.055, 0.17, 0.13, x, height + 0.07, z, trim);
+    ball(
+      group,
+      0.156,
+      x,
+      height - 0.085,
+      z,
+      material('#fff3c8', { emissive: '#ffdc95', emissiveIntensity: 1.25 }),
+      [1, 1.15, 1],
+      false,
+    );
+    cylinder(group, 0.04, 0.025, 0.042, x, height - 0.27, z, trim);
+  }
+  for (let i = 0; i < 6; i++)
+    flowerSpray(
+      group,
+      -5.7 + i * 2.35,
+      3.94 + (i % 3) * 0.11,
+      -5.42,
+      2.72 + (i % 2) * 0.6,
+      0.07 * Math.cos(i),
+    );
+  for (let i = 0; i < 4; i++) flowerSpray(group, 6.44, 3.65, -4.5 + 3.1 * i, 3.7, Math.PI / 2);
+  // A working table, deliberately leaving clear space around the two usable objects.
+  box(group, 3.64, 0.044, 1.65, -2.2, 0.897, 0.3, oak);
+  box(group, 3.62, 0.015, 1.64, -2.2, 0.975, 0.3, trim);
+  for (const x of [-3.66, -0.74])
+    for (const z of [-0.24, 0.84]) {
+      cylinder(group, 0.12, 0.128, 0.09, x, 0.08, z, trim);
+      cylinder(group, 0.096, 0.105, 0.69, x, 0.46, z, oak);
+    }
+  for (let i = 0; i < 3; i++) {
+    const g = new THREE.Group();
+    group.add(g);
+    g.position.set(-3.42, 1.025 + i * 0.071, 0.66);
+    g.rotation.y = 0.13 * i - 0.06;
+    const cover = material(['#647c83', '#ac826c', '#748e81'][i]);
+    box(g, 0.56, 0.054, 0.4, 0, 0.033, 0, linen);
+    box(g, 0.58, 0.012, 0.42, 0, 0.064, 0, cover);
+    box(g, 0.58, 0.012, 0.42, 0, 0.004, 0, cover);
+    box(g, 0.034, 0.071, 0.42, -0.27, 0.036, 0, cover);
+    box(g, 0.4, 0.003, 0.26, 0, 0.071, 0, trim);
+  }
+  const porcelain = material('#739fa9', { roughness: 0.26 });
+  const vase = new THREE.Mesh(
+    new THREE.LatheGeometry(
+      [
+        [0, 0],
+        [0.12, 0.01],
+        [0.158, 0.15],
+        [0.147, 0.25],
+        [0.075, 0.36],
+        [0.076, 0.43],
+        [0.09, 0.45],
+        [0.064, 0.45],
+        [0.06, 0.4],
+      ].map(([x, y]) => new THREE.Vector2(x, y)),
+      28,
+    ),
+    porcelain,
+  );
+  vase.position.set(-3.55, 1.01, -0.16);
+  vase.castShadow = true;
+  group.add(vase);
+  const stem = material('#709075');
+  for (let i = 0; i < 14; i++) {
+    const a = 2.4 * i,
+      r = 0.095 + 0.017 * i,
+      dx = Math.sin(a) * r,
+      dz = Math.cos(a) * r,
+      y = 1.89 + 0.14 * Math.cos(i * 1.22);
+    const x = -3.55 + dx,
+      z = -0.16 + dz;
+    curveTube(
+      group,
+      [
+        [-3.55, 1.34, -0.16],
+        [x - dx * 0.6, 1.62, z - dz * 0.6],
+        [x, y, z],
+      ],
+      stem,
+      0.005,
+    );
+    const petals = material(['#eee2ef', '#d297af', '#fef1d4', '#9d93ba'][i % 4]);
+    for (let k = 0; k < 6; k++) {
+      const b = (k * Math.PI) / 3;
+      ball(
+        group,
+        0.042,
+        x + 0.036 * Math.cos(b),
+        y,
+        z + 0.036 * Math.sin(b),
+        petals,
+        [1.22, 0.55, 0.84],
+        false,
+      ).rotation.set(0.3, b, 0.6);
+    }
+    ball(group, 0.024, x, y + 0.015, z, trim, [1, 0.68, 1], false);
+    ball(
+      group,
+      0.056,
+      x - dx * 0.3,
+      y - 0.18,
+      z - dz * 0.3,
+      stem,
+      [1.5, 0.22, 0.68],
+      false,
+    ).rotation.set(0.35, a, 0.46);
+  }
+}
+function makeOrigin(group, interactions) {
   const plaster = material(palette.plaster, { map: surfaceTexture('stone') }),
     wood = material(palette.wood),
     lightWood = material(palette.woodLight),
@@ -938,7 +991,7 @@ function makeOrigin(group, interactions, colliders) {
   enrichGround(group);
   coastalTerrace(group);
   floorTiles(group, 0, 0.5, 14, 13);
-  box(group, 14, 0.22, 13, 0, -0.13, 0.5, material('#dbe2dc'));
+  box(group, 14, 0.22, 13, 0, -0.106, 0.5, material('#cad1c9'));
   // Moon-white conservatory: the same footprint and tangible doorway, with tall arched glazing.
   box(group, 14, 4.35, 0.24, 0, 2.175, -6, plaster);
   box(group, 0.24, 0.82, 13, -7, 0.41, 0.5, plaster);
@@ -1007,20 +1060,12 @@ function makeOrigin(group, interactions, colliders) {
   box(door, 2.2, 0.045, 0.1, 1.23, 1.05, 0, pine);
   cylinder(door, 0.025, 0.025, 0.36, 2.14, 1.43, 0.15, gold, 12).rotation.z = Math.PI / 2;
   interactions.push({ id: 'door', kind: 'door', label: '推开会客厅的门', mesh: door, radius: 3.3 });
-  colliders.push(
-    { minX: -7.2, maxX: -6.8, minZ: -6.2, maxZ: 7.2 },
-    { minX: -7, maxX: 7, minZ: -6.2, maxZ: -5.8 },
-    { minX: -7, maxX: -1.28, minZ: 6.8, maxZ: 7.2 },
-    { minX: 1.28, maxX: 7, minZ: 6.8, maxZ: 7.2 },
-    { minX: -1.25, maxX: 1.25, minZ: 6.86, maxZ: 7.18, id: 'door' },
-  );
   const table = new THREE.Group();
   group.add(table);
   box(table, 3.6, 0.16, 1.6, -2.2, 0.92, 0.3, lightWood);
   [-3.65, -0.75].forEach((x) =>
     [-0.24, 0.84].forEach((z) => box(table, 0.12, 0.9, 0.12, x, 0.43, z, wood)),
   );
-  colliders.push({ minX: -4.05, maxX: -0.35, minZ: -0.55, maxZ: 1.15 });
   // A tangible photograph, lying on the table. Main controls a separate held copy.
   const photo = new THREE.Group();
   photo.position.set(-2.55, 1.014, 0.4);
@@ -1094,6 +1139,7 @@ function makeOrigin(group, interactions, colliders) {
   cylinder(group, 0.12, 0.09, 0.18, 4.14, 0.77, 1.44, material('#d39976'), 16);
   box(group, 2, 0.09, 0.55, 4.1, 1.0, -3.9, wood);
   [3.3, 4.9].forEach((x) => box(group, 0.1, 0.95, 0.1, x, 0.48, -3.9, wood));
+  furnishGallery(group);
   const radio = new THREE.Group();
   radio.position.set(4.1, 1.23, -3.9);
   group.add(radio);
@@ -1143,7 +1189,6 @@ function makeOrigin(group, interactions, colliders) {
   });
   const pathStone = material('#e1e7df');
   for (let i = 0; i < 9; i++) box(group, 1.2, 0.055, 0.85, -10.5, 0.025, 8 - i * 2.15, pathStone);
-  colliders.push({ minX: 9.7, maxX: 12.3, minZ: -16.6, maxZ: -14.1 });
   return {
     door,
     photo,
@@ -1185,7 +1230,7 @@ function bookcase(parent, x, z, w = 3.2) {
     }
   }
 }
-function makeTide(group, interactions, colliders) {
+function makeTide(group, interactions) {
   enrichGround(group);
   floorTiles(group, 0, -0.5, 14, 15);
   const plaster = material('#eef3f0'),
@@ -1208,11 +1253,6 @@ function makeTide(group, interactions, colliders) {
   box(group, 3.9, 0.15, 1.9, -2.3, 0.9, -1.6, material('#c7d6cf'));
   [-3.8, -0.8].forEach((x) =>
     [-2.2, -1].forEach((z) => box(group, 0.12, 0.86, 0.12, x, 0.43, z, wood)),
-  );
-  colliders.push(
-    { minX: -4.3, maxX: -0.25, minZ: -2.6, maxZ: -0.55 },
-    { minX: -7.2, maxX: -6.8, minZ: -8, maxZ: 8 },
-    { minX: -7, maxX: 7, minZ: -8.2, maxZ: -7.4 },
   );
   for (let i = 0; i < 5; i++) {
     const paper = box(
@@ -1280,12 +1320,12 @@ function makeTide(group, interactions, colliders) {
     rubbing,
     portals: [entrance],
     waypoints: {
-      table: [-0.1, -0.4],
+      table: [-0.1, 0.1],
       frame: [2.2, -5],
       door: [0.4, 5.5],
       shore: [8.4, -3],
       route: [
-        [-0.1, -0.4],
+        [-0.1, 0.1],
         [2.2, -5],
         [5.5, -1.1],
         [0.4, 5.5],
@@ -1293,7 +1333,7 @@ function makeTide(group, interactions, colliders) {
     },
   };
 }
-function makeForest(group, interactions, colliders) {
+function makeForest(group, interactions) {
   enrichGround(group, true);
   const wood = material('#a9bdb7'),
     green = material('#87a4a0');
@@ -1346,12 +1386,6 @@ function makeForest(group, interactions, colliders) {
     mesh: entrance,
     radius: 3.6,
   });
-  colliders.push(
-    { minX: -2.5, maxX: 1.7, minZ: -1.9, maxZ: -0.1 },
-    { minX: -4.7, maxX: -4.3, minZ: -5.5, maxZ: 3.5 },
-    { minX: 4.3, maxX: 4.7, minZ: -5.5, maxZ: 3.5 },
-    { minX: -4.5, maxX: 4.5, minZ: -5.7, maxZ: -5.2 },
-  );
   for (let i = 0; i < 9; i++)
     tree(group, 8 + (i % 2) * 3, -16 + i * 3.6, 0.9 + (i % 3) * 0.14, true);
   plant(group, -3.6, 2.5, 1.3);
@@ -1455,17 +1489,18 @@ function batchArchitecture(group) {
 export function createEnvironment(worldId = 'origin') {
   const group = new THREE.Group();
   group.name = 'world-' + worldId;
-  const interactables = [],
-    colliders = [];
+  const interactables = [];
+  const { colliders, bounds } = worldLayout(worldId);
   const background = worldId === 'forest' ? '#d4e0da' : worldId === 'tide' ? '#d3e5e7' : '#dce9e9';
   const fog = background;
   pastelSky(group, worldId === 'forest');
-  const ambient = new THREE.HemisphereLight('#e0eeff', '#7c957e', 1.35);
+  const ambient = new THREE.HemisphereLight('#d9e7ff', '#c4a99e', 1.75);
   group.add(ambient);
-  const sun = new THREE.DirectionalLight('#fff6e7', 2.85);
-  sun.position.set(-11, 19, 12);
+  const sun = new THREE.DirectionalLight('#ffebce', 2.48);
+  sun.position.set(13, 16, 8);
   sun.castShadow = true;
-  sun.shadow.mapSize.set(2048, 2048);
+  const size = matchMedia('(pointer:coarse)').matches ? 1024 : 2048;
+  sun.shadow.mapSize.set(size, size);
   sun.shadow.camera.left = -25;
   sun.shadow.camera.right = 25;
   sun.shadow.camera.top = 23;
@@ -1473,23 +1508,21 @@ export function createEnvironment(worldId = 'origin') {
   sun.shadow.camera.near = 1;
   sun.shadow.camera.far = 65;
   sun.shadow.bias = -0.00035;
-  sun.shadow.normalBias = 0.025;
+  sun.shadow.normalBias = 0.018;
   group.add(sun);
   group.add(sun.target);
   const sea = water(
     group,
     worldId === 'forest' ? '#639c9f' : worldId === 'tide' ? '#4b92af' : '#5c9fb8',
   );
-  clouds(group);
-  skyIslands(group, worldId === 'forest' ? '#91aea6' : '#90acb9');
   const updatePetals = driftingPetals(group);
   flowerGarden(group, worldId === 'forest');
   const objects =
     worldId === 'tide'
-      ? makeTide(group, interactables, colliders)
+      ? makeTide(group, interactables)
       : worldId === 'forest'
-        ? makeForest(group, interactables, colliders)
-        : makeOrigin(group, interactables, colliders);
+        ? makeForest(group, interactables)
+        : makeOrigin(group, interactables);
   interactables.forEach((item) => {
     item.mesh.userData.interactionId = item.id;
     item.mesh.traverse((child) => {
@@ -1507,7 +1540,7 @@ export function createEnvironment(worldId = 'origin') {
       worldId === 'origin'
         ? { x: 0, y: 1.65, z: 12, yaw: 0, pitch: -0.03 }
         : { x: 0, y: 1.65, z: 7, yaw: 0, pitch: -0.03 },
-    bounds: { minX: -14, maxX: 15, minZ: -19, maxZ: 15 },
+    bounds,
     colliders,
     interactables,
     waypoints: objects.waypoints,
