@@ -1,4 +1,5 @@
 import * as THREE from '../../vendor/three/three.module.js';
+import { playScore } from './score.js';
 import { createEnvironment } from './environment.js';
 import { createActor, createHandObject } from './actors.js';
 import { createSpatialStore } from './state.js';
@@ -6,6 +7,8 @@ import { walkPath, faceAtRest } from './locomotion.js';
 import { connectWorld } from './session.js';
 import { canStand, floorHeight, clearLine, planPath } from './navigation.js';
 import { mountWorldline } from './worldline.js';
+import { suggestions } from './onsite.js';
+import { relationship } from './ambitions.js';
 import { createDirector } from './director.js';
 import { destination, meetingFor, otherId, places } from './life.js';
 
@@ -28,7 +31,7 @@ const director = createDirector(
   () => state,
   clearBetween,
   notify,
-  () => !!conversation,
+  () => !!conversation || panel.open || photoMode || !session.active,
 );
 let state = store.snapshot(),
   started = false,
@@ -54,7 +57,8 @@ let displayedPhoto = null,
 let moveStick = { x: 0, y: 0 },
   soundContext = null,
   soundSource = null,
-  soundEnabled = false;
+  soundEnabled = false,
+  stopRadio = null;
 const worlds = {
   origin: { name: '群岛会客厅', region: '群岛 · 南岸', place: '风经过的地方', role: '本人' },
   tide: {
@@ -275,6 +279,7 @@ function updateHud() {
 store.subscribe((next, { type }) => {
   const previous = state;
   state = next;
+  if (type === 'resume' || next.worldId !== 'origin' || !next.radioOn) stopRadio?.();
   if (type === 'resume') {
     if (panel.open) panel.close();
     disposeWorldline();
@@ -316,6 +321,7 @@ store.subscribe((next, { type }) => {
 });
 function showNewSpeech(old) {
   for (const e of state.events.slice(old.events.length)) {
+    if (e.onsite && !e.witnessIds.includes(state.actorId)) continue;
     if (e.worldId !== state.worldId || !e.actorId || e.actorId === state.actorId) continue;
     if (!actorViews.has(e.actorId)) continue;
     const visual = actorViews.get(e.actorId);
@@ -663,6 +669,7 @@ function findResident(id) {
     return false;
   }
   focusId = id;
+  director.holdForAdvice(id);
   const at = liveActorPosition(id);
   if (at) {
     player.yaw = Math.atan2(player.x - at[0], player.z - at[1]);
@@ -715,14 +722,65 @@ function openPortal(id, onArrival) {
 function openTalk(actorId) {
   const a = state.actors.find((x) => x.id === actorId);
   if (!a) return;
-  const chapter = state.chapters.find((c) => c.id === followChapter && c.actorIds.includes(a.id));
+  const selected = state.chapters.find((c) => c.id === followChapter && c.actorIds.includes(a.id));
+  const work = selected
+    ? state.works.find((w) => w.projectId === selected.decision?.projectId)
+    : state.works.find((w) => !w.closed && w.next === actorId);
+  const chapter = selected || (work && state.chapters.find((c) => c.id === work.previousId));
+  const peer = state.actors.find(
+    (x) => x.id === chapter?.actorIds.find((id) => id !== a.id && id !== 'self'),
+  );
+  const relation = peer && a.bonds[peer.id] && relationship(a, peer);
+  const participant = work && [work.owner, work.peer].includes(a.id);
+  const canAdvise = participant && !work.closed && work.next === a.id;
+  const adviceOptions = canAdvise ? suggestions(state, a, peer, work) : [];
+  const guidance = work
+    ? '<article class="panel-item"><h3>《' +
+      esc(work.title) +
+      '》</h3><p>' +
+      esc(
+        work.closed
+          ? '这段故事已结束。' + work.status
+          : canAdvise
+            ? '轮到' + a.name + '回应了。你可以给个建议，决定权在对方手里。'
+            : '还有人在等一个答复。',
+      ) +
+      '</p>' +
+      (relation
+        ? '<p>对' +
+          esc(peer.name) +
+          '的信任 ' +
+          relation.trust +
+          ' · 隔阂 ' +
+          relation.tension +
+          (relation.boundary ? '。' + esc(relation.boundary) : '') +
+          '</p>'
+        : '') +
+      (canAdvise
+        ? adviceOptions
+            .map(
+              ([label], i) =>
+                '<button type="button" class="panel-button secondary" data-advice="' +
+                i +
+                '">' +
+                label +
+                '</button>',
+            )
+            .join('')
+        : '') +
+      '</article>'
+    : '';
+  const messageForm =
+    '<form id="speak-form"><label>和' +
+    esc(a.name) +
+    '说句话<input class="panel-input" name="message" maxlength="240" required placeholder="关于你们眼前正在发生的事"></label><button class="panel-button" type="submit">说给对方听</button><span class="answer-status" role="status"></span></form>';
   const recent =
     chapter &&
     state.events.findLast(
       (e) =>
-        e.actorId === a.id &&
+        (e.actorId === a.id || (work && e.witnessIds.includes(a.id))) &&
         chapter.sourceEventIds.includes(e.id) &&
-        ['reflection', 'proposal', 'note', 'defer', 'mount'].includes(e.type),
+        ['reflection', 'proposal', 'note', 'defer', 'mount', 'say', 'letter'].includes(e.type),
     );
   const invitation =
     state.invitation?.from === actorId
@@ -735,15 +793,22 @@ function openTalk(actorId) {
     .join('');
   openPanel(
     a.name,
-    '<p>' +
-      esc(a.goal) +
-      '</p>' +
-      memories +
+    guidance +
       (recent
         ? '<button class="panel-button secondary" id="ask-later">接着聊《' +
           esc(chapter.title) +
           '》</button>'
         : '') +
+      messageForm +
+      '<p>想' +
+      esc(a.drive.want) +
+      '。<br>担心' +
+      esc(a.drive.fear) +
+      '。</p>' +
+      '<p class="panel-muted">眼下 · ' +
+      esc(a.drive.focus) +
+      '</p>' +
+      memories +
       invitation +
       (meetingFor(state, actorId)?.place
         ? '<p class="panel-muted">两人都听得见时，你的话也会留下，成为这一篇的一部分。</p>'
@@ -759,19 +824,32 @@ function openTalk(actorId) {
             .join('') +
           '</select></label><button class="panel-button" id="invite-walk">发出邀请</button></div>'
         : '') +
-      '<div class="panel-row"><button class="panel-button secondary" id="invite-hug">邀请贴贴</button><button class="panel-button secondary" id="invite-photo">一起合影</button></div>' +
-      '<form id="speak-form"><label>和' +
-      esc(a.name) +
-      '说句话<input class="panel-input" name="message" maxlength="240" required placeholder="关于你们眼前正在发生的事"></label><button class="panel-button" type="submit">说给对方听</button><span class="answer-status" role="status"></span></form>',
+      '<div class="panel-row"><button class="panel-button secondary" id="invite-hug">邀请贴贴</button><button class="panel-button secondary" id="invite-photo">一起合影</button></div>',
   );
   conversation = actorId;
+  for (const button of panel.querySelectorAll('[data-advice]')) {
+    button.onclick = () => {
+      const input = $('#speak-form input');
+      if (input.readOnly) return;
+      input.value = adviceOptions[Number(button.dataset.advice)][1];
+      input.focus();
+      $('#speak-form').scrollIntoView({ block: 'nearest' });
+    };
+  }
   if (recent)
     $('#ask-later').onclick = () => {
       const input = $('#speak-form input');
       const quote =
         recent.type === 'note' ? recent.text.split('“').at(-1).replace(/”$/, '') : recent.text;
-      input.value =
-        recent.type === 'mount'
+      input.value = work
+        ? '《' +
+          work.title +
+          '》里，' +
+          (recent.actorId === actorId ? '你说' : '你听到') +
+          '的那句「' +
+          quote.slice(0, 65) +
+          '」，现在你怎么看？'
+        : recent.type === 'mount'
           ? '那张旧照挂起来以后，你找到对应的岸线了吗？'
           : recent.type === 'defer'
             ? '听说你们的约定改期了，后来怎么样了？'
@@ -811,7 +889,11 @@ function openTalk(actorId) {
     if (!form.isConnected || !panel.open || controller.signal.aborted || who !== state.actorId)
       return;
     const r = action('speak', { text, to: actorId, answer, chapterId: chapter?.id });
-    if (r.ok) followChapter = null;
+    if (r.adviceId) notify(a.name + '记住了你的建议。');
+    if (r.ok) {
+      followChapter = null;
+      if (focusId === actorId) focusId = null;
+    }
     if (r.ok) panel.close();
     else {
       form.querySelector('button').disabled = false;
@@ -854,6 +936,47 @@ function detectTarget() {
   }
   return null;
 }
+function openReadingDesk() {
+  const entries = [state.readingDesk, ...(state.deskHistory || [])].filter(Boolean);
+  const cards = entries.map((item, i) => {
+    const chapter = state.chapters.find((c) => c.sourceEventIds.includes(item.sourceId));
+    const author = item.authors
+      .map((id) => state.actors.find((a) => a.id === id)?.name)
+      .filter(Boolean)
+      .join('　·　');
+    return (
+      '<article class="panel-item"><small>' +
+      (i ? '存档匣' : '正在展出') +
+      '　/　' +
+      (item.kind === 'publish' ? '联名' : '勘误') +
+      '</small><h3>' +
+      esc(item.title) +
+      '</h3><p>' +
+      esc(item.text) +
+      '</p><p>' +
+      esc(author) +
+      '</p>' +
+      (chapter
+        ? '<button class="panel-button secondary" data-desk="' +
+          esc(chapter.id) +
+          '">读这一集 · ' +
+          esc(chapter.title) +
+          '</button>'
+        : '') +
+      '</article>'
+    );
+  });
+  openPanel(
+    '长桌上的阅览架',
+    cards.join('') ||
+      '<p>展签还是空的。</p><p class="panel-muted">有人愿意把自己的勘误放在这里，或是两个人都同意署名时，你就能读到他们留下的那一页。私信和草稿由他们自己保管。</p>',
+  );
+  for (const button of panel.querySelectorAll('[data-desk]'))
+    button.onclick = () => {
+      openWorldline();
+      worldlineView.openStory(button.dataset.desk);
+    };
+}
 function targetDescription(t) {
   if (!t) return null;
   if (t.id.startsWith('actor:')) {
@@ -876,7 +999,18 @@ function targetDescription(t) {
           ? '看看你们留下的照片'
           : '看看这面墙',
     ],
-    radio: ['长桌上的收音机', state.radioOn ? '关掉收音机' : '调到午夜频率'],
+    desk: [
+      '长桌上的阅览架',
+      state.readingDesk ? '翻阅《' + state.readingDesk.title + '》' : '看看展签',
+    ],
+    radio: [
+      '海岸电台',
+      state.radioOn
+        ? '关掉收音机'
+        : state.frequency
+          ? '听《' + state.frequency.title + '》'
+          : '调到午夜频率',
+    ],
     rubbing: ['留在档案架上的拓片', '取下潮线拓片'],
     postcard: ['邮局桌上的明信片', '收好林间明信片'],
     'portal-tide': ['通往潮汐档案馆', '看看门后的世界'],
@@ -938,9 +1072,22 @@ function interact() {
     } else notify('画框留着一个位置，你可以拿起桌上的旧照片。');
     return;
   }
+  if (id === 'desk') return openReadingDesk();
   if (id === 'radio') {
-    action('radio');
-    if (!soundEnabled) toggleSound();
+    if (!action('radio').ok || !state.radioOn) return;
+    const program = state.frequency || {
+      title: '午夜频率',
+      authors: [],
+      notes: [57, 64, 69, 0, 67, 64, 59, 0],
+    };
+    const play = () => {
+      if (!soundContext || !soundEnabled || !state.radioOn || state.worldId !== 'origin') return;
+      stopRadio?.();
+      stopRadio = playScore(soundContext, program);
+      notify('海岸电台  ·  ' + program.title);
+    };
+    if (!soundEnabled) toggleSound().then(play);
+    else play();
     return;
   }
   if (id.startsWith('portal-')) openPortal(id.replace('portal-', ''));
@@ -1199,6 +1346,8 @@ function followMeeting(a, visual, route, m, dt, t) {
   )
     return { walking: false };
   const goal = approach ? liveActorPosition(partner) : destination(m, a.id);
+  if (!approach && Math.hypot(here[0] - goal[0], here[1] - goal[1]) < 0.08)
+    return { walking: false };
   if (!route.stops.length && route.retry < t) {
     route.retry = t + 1.5;
     route.stops = findPath(here, goal);
@@ -1223,6 +1372,7 @@ function followMeeting(a, visual, route, m, dt, t) {
   return { walking };
 }
 function cancelGuidance() {
+  followChapter = null;
   const m = meetingFor(state, state.actorId);
   if (m) store.act('leaveMeeting', { meetingId: m.id, token: m.token });
   focusId = null;
@@ -1289,10 +1439,15 @@ function animateAgents(dt, t) {
       });
       continue;
     }
-    const meeting = meetingFor(state, a.id);
+    const scene = director.walkFor(a.id);
+    const meeting = meetingFor(state, a.id) || scene;
     const speaking = speechExpiry.get(a.id);
-    const listening = conversation === a.id || (speaking?.expires > performance.now() && !meeting);
-    const active = started || !!worldlineView;
+    const listenerTo =
+      !meeting &&
+      [...speechExpiry].find(([id, e]) => e.to === a.id && e.expires > performance.now())?.[0];
+    const listening =
+      conversation === a.id || listenerTo || (speaking?.expires > performance.now() && !meeting);
+    const active = started && !worldlineView;
     const social =
       active && state.socialSettings.enabled
         ? listening
@@ -1389,7 +1544,7 @@ function animateAgents(dt, t) {
           ? otherId(meeting, a.id)
           : talking
             ? speech?.to
-            : null;
+            : listenerTo;
     const near = Math.hypot(player.x - g.position.x, player.z - g.position.z) < 3.6;
     const gaze = other
       ? liveActorPosition(other)
@@ -1401,11 +1556,23 @@ function animateAgents(dt, t) {
     visual.update(dt, {
       groundY: floorHeight(state.worldId, g.position.x, g.position.z),
       speed: route.speed,
+      mood: a.drive?.mood || 'neutral',
+      line: talking ? speech?.text : undefined,
       pose: activePose,
       walking,
       talking,
       carrying: state.photoOwner === a.id,
-      lookAt: gaze && !walking && !steering ? { x: gaze[0], z: gaze[1] } : undefined,
+      lookAt:
+        gaze && !walking && !steering
+          ? {
+              x: gaze[0],
+              z: gaze[1],
+              y:
+                other === state.actorId || !other
+                  ? 1.65
+                  : { wenxi: 1.48, 'forest-post': 1.48, shiyi: 1.62, post: 1.51 }[other] || 1.53,
+            }
+          : undefined,
       listening: !!gaze && !talking && !walking && !steering,
     });
     const label =
@@ -1427,11 +1594,13 @@ function animateAgents(dt, t) {
                 ? '托管已暂停'
                 : state.photoOwner === a.id
                   ? '想把照片留在墙上'
-                  : walking
-                    ? '正在走向下一处'
-                    : a.owned
-                      ? '自主行动'
-                      : '在这里生活';
+                  : listenerTo
+                    ? '在听'
+                    : walking
+                      ? '正在走向下一处'
+                      : a.owned
+                        ? '自主行动'
+                        : '在这里生活';
     if (visual.lastStatus !== label) {
       visual.setLabel(label);
       visual.lastStatus = label;
@@ -1517,10 +1686,11 @@ $('#open-menu').onclick = () =>
       (director.model
         ? '本机语言模型已连接，居民可以自由交谈。'
         : '居民正根据兴趣与共同记忆行动。') +
-      '</p><button class="panel-button" id="menu-residents">居民与参与身份</button><button class="panel-button secondary" id="menu-worlds">世界航路</button><button class="panel-button secondary" id="menu-controls">怎样探索</button><a class="link-atlas" href="atlas.html">早期图鉴原型 ↗</a>',
+      '</p><button class="panel-button" id="menu-residents">居民与参与身份</button><button class="panel-button secondary" id="menu-worlds">世界航路</button><button class="panel-button secondary" id="menu-desk">群岛阅览架</button><button class="panel-button secondary" id="menu-controls">怎样探索</button><a class="link-atlas" href="atlas.html">早期图鉴原型 ↗</a>',
   ) || bindMenu();
 function bindMenu() {
   $('#menu-residents').onclick = () => openJournal('people');
+  $('#menu-desk').onclick = openReadingDesk;
   $('#menu-worlds').onclick = () => openJournal('worlds');
   $('#menu-controls').onclick = () =>
     openPanel(
@@ -1651,6 +1821,7 @@ joystick.addEventListener('pointerup', releaseStick);
 joystick.addEventListener('pointercancel', releaseStick);
 async function toggleSound() {
   if (soundEnabled) {
+    stopRadio?.();
     soundContext?.suspend();
     soundEnabled = false;
   } else {
@@ -1731,18 +1902,19 @@ function showReturn() {
         ? '本机托管已连接 · 关掉网页，他们的生活仍在继续'
         : '当前浏览器存档 · 回来时推演离场后的生活';
   if (chapters.length) {
+    const choice = chapters.find((c) => c.decision);
     $('.intro-description').textContent =
       '你离开后，群岛又有了 ' +
       chapters.length +
-      ' 段新故事。最新一篇《' +
-      chapters.at(-1).title +
-      '》。';
+      ' 段新故事。' +
+      (choice ? '从《' + choice.title + '》看起。' : '最新一篇《' + chapters.at(-1).title + '》。');
     $('#intro-worldline').firstChild.textContent = '从离开时看起 ';
     if (started) notify('离开后有 ' + chapters.length + ' 段新故事，按 R 从头看');
   }
 }
 session.bind({
   leave: () => {
+    stopRadio?.();
     savePosition();
     pauseLook();
   },
@@ -1787,8 +1959,12 @@ function loop(now) {
   }
   if ((started || worldlineView) && !document.hidden && now - lastLife > 450) {
     lastLife = now;
-    if (started && meetingFor(state, state.actorId)) savePosition();
-    director.tick(Date.now(), conversation);
+    if (
+      started &&
+      (meetingFor(state, state.actorId) || state.actors.some((a) => director.walkFor(a.id)))
+    )
+      savePosition();
+    director.tick(Date.now(), conversation || panel.open || photoMode);
     updateGuidance();
   }
   environment.update?.(dt, t);

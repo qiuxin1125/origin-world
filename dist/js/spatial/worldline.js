@@ -1,10 +1,17 @@
 import { storyText, exportStory, excerpt } from './stories.js';
+import { blocked } from './ambitions.js';
+import { BEAT_SECONDS, playScore } from './score.js';
 import { meetingFor, places } from './life.js';
 
 import {
   episodeIndex,
   readingOrder,
+  episodeHook,
+  nextResponder,
+  perspective,
   isUnread,
+  startShelf,
+  relationshipChange,
   episodeDays,
   provenance,
   readingDuration,
@@ -17,7 +24,14 @@ const WORLD_NAMES = {
 };
 
 const EVENT_LABELS = {
-  recollection: '前情',
+  choice: '做出选择',
+  decision: '做出选择',
+  consequence: '选择之后',
+  draft: '起稿',
+  mail: '重读前情',
+  say: '开口',
+  letter: '寄信',
+  replace: '收起旧展签',
   recollection: '上次的话',
   note: '写下手记',
   promise: '留下约定',
@@ -122,6 +136,10 @@ function avatar(name, color, small = false, actorId = '') {
       'assets/models/' + (known[actorId] || variants[hash % variants.length]) + '.webp';
     portrait.alt = '';
     node.replaceChildren(portrait);
+    // Two residents share one base model. Carry the same keepsakes as
+    // their in-world costumes into the small portraits.
+    if (actorId === 'wenxi' || actorId === 'forest-post')
+      node.classList.add(actorId === 'wenxi' ? 'wl-crescent' : 'wl-camellia');
   }
   node.setAttribute('aria-hidden', 'true');
   return node;
@@ -137,23 +155,57 @@ export function mountWorldline(host, options) {
   const { director, awaySince, awayUntil = Date.now(), background } = options;
   const windowBounds = { awaySince, awayUntil };
   let index = episodeIndex(state, windowBounds);
-  const defaultFilter = () =>
-    index.away.some(({ chapter }) => isUnread(chapter)) ? 'away' : 'all';
-  let filter = defaultFilter(),
+  const history = [];
+  const byChoice = () => filter === 'choices' || filter === 'thread' || filter === 'pending';
+  const queueView = () => filter === 'away' || byChoice();
+  let filter = startShelf(index),
     partner = null,
     activeReading = '',
     editing = null,
     readingEdition = false,
     playing = false,
     timer = null;
+  let stopScore = null;
+  let directory = null;
   const pageSize = 18;
   let visibleCount = pageSize;
   let order = readingOrder(index, filter);
   const episode = (id) => index.byChapter.get(id);
+  function followStory(id) {
+    if (!episode(id) || id === selectedChapter) return;
+    if (history.at(-1)?.id === id) return backToStory();
+    history.push({ filter, partner, id: selectedChapter, top: body.scrollTop, readingEdition });
+    stopPlayback();
+    openStory(id);
+  }
+  function backToStory() {
+    const item = history.pop();
+    if (!item) return;
+    stopPlayback();
+    filter = item.filter;
+    partner = item.partner;
+    openStory(item.id);
+    if (item.readingEdition) {
+      readingEdition = true;
+      activeReading = '';
+      renderStories();
+    }
+    body.scrollTop = item.top;
+  }
   function openStory(id) {
-    if (!episode(id)) return;
+    if (disposed || !episode(id)) return;
+    tab = 'stories';
+    if (!selectedChapter) {
+      const card = body.querySelector('[data-episode="' + episode(id).number + '"]');
+      if (card) {
+        const { top, bottom } = card.getBoundingClientRect();
+        const screen = body.getBoundingClientRect();
+        const offset = bottom > screen.top && top < screen.bottom ? top : screen.top;
+        directory = { filter, partner, number: episode(id).number, offset };
+      }
+    }
     if (selectedChapter !== id) editing?.abort();
-    if (!order.entries.some((item) => item.chapter.id === id)) {
+    if (!readingOrder(index, filter, partner).entries.some((item) => item.chapter.id === id)) {
       filter = 'all';
       partner = null;
       stopPlayback();
@@ -170,6 +222,7 @@ export function mountWorldline(host, options) {
   }
   function showList(scope, other = null) {
     stopPlayback();
+    history.length = 0;
     tab = 'stories';
     if (scope !== filter || other !== partner) visibleCount = pageSize;
     filter = scope;
@@ -179,6 +232,14 @@ export function mountWorldline(host, options) {
     updateHeader();
     renderStories();
     body.scrollTop = 0;
+    if (directory?.filter === filter && directory.partner === partner) {
+      const origin = body.querySelector('[data-episode="' + directory.number + '"]');
+      if (origin) {
+        body.scrollTop = origin.getBoundingClientRect().top - directory.offset;
+        origin.focus({ preventScroll: true });
+      }
+    }
+    directory = null;
   }
   function coverFor(c) {
     const post = state.feed.find((p) => p.id === c.postId);
@@ -191,8 +252,9 @@ export function mountWorldline(host, options) {
     const image = element('img', 'wl-story-image');
     const end = episode(c.id)?.events.findLast((e) => e.place) || {};
     image.loading = 'lazy';
-    const key =
-      c.worldId !== 'origin'
+    const key = c.decision?.broadcast
+      ? 'radio'
+      : c.worldId !== 'origin'
         ? c.worldId
         : end?.place === 'radio'
           ? 'radio'
@@ -233,15 +295,23 @@ export function mountWorldline(host, options) {
     ),
   );
   heading.querySelector('h2').id = 'panel-heading';
+  function responder(c) {
+    const target = nextResponder(index, c, state.actorId);
+    return target && person(target.id).worldId ? target : null;
+  }
+  function lead(c) {
+    const available = (c?.actorIds || []).filter(
+      (id) => id !== 'self' && id !== state.actorId && person(id).worldId,
+    );
+    if (available.includes(c?.decision?.actorId)) return c.decision.actorId;
+    return available.find((id) => person(id).worldId === state.worldId) || available[0];
+  }
   const joinNow = button(
     '参与此刻 ↗',
     () => {
-      const cast = episode(selectedChapter)?.chapter.actorIds || [];
-      const available = cast.filter(
-        (id) => id !== 'self' && id !== state.actorId && person(id).worldId,
-      );
-      const id = available.find((id) => person(id).worldId === state.worldId) || available[0];
-      visitScene(id ? { mode: 'find', id, chapterId: selectedChapter } : {});
+      const c = episode(selectedChapter)?.chapter;
+      const target = responder(c) || { id: lead(c), chapterId: selectedChapter };
+      visitScene(target.id ? { mode: 'find', ...target } : {});
     },
     'wl-join-now wl-button wl-button-primary',
   );
@@ -256,7 +326,14 @@ export function mountWorldline(host, options) {
     element('h3', 'wl-current-world'),
     element('p', 'wl-current-person'),
   );
-  const returnButton = button('进入现场', visitScene, 'wl-button wl-button-primary');
+  const returnButton = button(
+    '进入现场',
+    () => {
+      const target = filter === 'pending' && responder(order.pick?.chapter);
+      visitScene(target ? { mode: 'find', ...target } : {});
+    },
+    'wl-button wl-button-primary',
+  );
   const resume = button(
     '',
     () => {
@@ -355,10 +432,12 @@ export function mountWorldline(host, options) {
 
   function changeTab(next) {
     tab = next;
+    directory = null;
     visibleCount = pageSize;
     stopPlayback();
     partner = null;
-    filter = next === 'stories' ? defaultFilter() : 'all';
+    history.length = 0;
+    filter = next === 'stories' ? startShelf(index) : 'all';
     activeReading = '';
     body.scrollTop = 0;
     selectedChapter = null;
@@ -372,7 +451,7 @@ export function mountWorldline(host, options) {
     root.classList.toggle('reading', !!selectedChapter && tab === 'stories');
     root.querySelector('.wl-current-label').textContent = '当前所在';
     root.querySelector('.wl-current-world').textContent = worldName(state.worldId);
-    root.classList.remove('wl-away');
+    root.classList.remove('wl-away', 'wl-choices');
     hostingLabel.textContent = !state.socialSettings?.enabled
       ? '已暂停'
       : background
@@ -434,12 +513,14 @@ export function mountWorldline(host, options) {
   }
 
   function stopPlayback() {
+    stopScore?.();
     playing = false;
     cancelAnimationFrame(timer);
     timer = null;
   }
 
   function pausePlayback() {
+    if (document.hidden) stopScore?.();
     if (!playing) return;
     stopPlayback();
     renderControls();
@@ -460,8 +541,10 @@ export function mountWorldline(host, options) {
   function moveBy(step) {
     const i = order.entries.findIndex((item) => item.chapter.id === selectedChapter);
     const next = order.entries[i + step];
-    if (next) openStory(next.chapter.id);
-    else pausePlayback();
+    if (next) {
+      history.length = 0;
+      openStory(next.chapter.id);
+    } else pausePlayback();
   }
 
   function renderControls() {
@@ -469,14 +552,25 @@ export function mountWorldline(host, options) {
     if (pos < 0) return;
     const multi = order.entries.length > 1;
     const last = pos === order.entries.length - 1;
-    if (!multi) stopPlayback();
+    if (!multi && playing) stopPlayback();
     const key = [pos, order.entries.length, selectedChapter, playing, filter].join('/');
     if (dock.dataset.page === key) return;
     dock.dataset.page = key;
     const status = element(
       'span',
       'wl-page-no',
-      (filter === 'away' ? '离场后 · ' : '') + (pos + 1) + ' / ' + order.entries.length,
+      (filter === 'away'
+        ? '离场后 · '
+        : filter === 'choices'
+          ? '抉择 · '
+          : filter === 'thread'
+            ? '同篇 · '
+            : filter === 'pending'
+              ? '待回应 · '
+              : '') +
+        (pos + 1) +
+        ' / ' +
+        order.entries.length,
     );
     status.setAttribute('aria-live', 'polite');
     const prev = button('‹ 上一集', () => moveBy(-1), 'wl-step');
@@ -488,6 +582,7 @@ export function mountWorldline(host, options) {
       playing ? '暂停连读' : '自动连读',
       () => {
         if (playing) return pausePlayback();
+        stopScore?.();
         playing = true;
         renderControls();
         startPlayback();
@@ -503,7 +598,7 @@ export function mountWorldline(host, options) {
   function startPlayback() {
     cancelAnimationFrame(timer);
     if (!playing || document.hidden) return;
-    const prose = body.querySelector('.story-prose');
+    const prose = body.querySelector('.wl-reading-text');
     const start = performance.now(),
       duration = readingDuration(prose.innerText);
     const initial = body.scrollTop;
@@ -539,22 +634,45 @@ export function mountWorldline(host, options) {
       item.setAttribute('aria-pressed', String(filter === id && partner === other));
       bar.append(item);
     };
+    if (index.choices.length) add('choices', '抉择 · ' + index.choices.length);
+    if (index.pending.size) add('pending', '待回应 · ' + index.pending.size);
+    if (filter === 'thread') add('thread', threadTitle(order.pick.chapter), partner);
     if (index.away.length) add('away', '离场后 · ' + index.away.length);
     add('all', '全部故事');
-    if (partner) add(filter, person(filter).name + ' 和 ' + person(partner).name, partner);
+    if (partner && filter !== 'thread')
+      add(filter, person(filter).name + ' 和 ' + person(partner).name, partner);
     for (const id of ['self', ...state.actors.map((a) => a.id)]) {
       if (index.all.some(({ chapter }) => chapter.actorIds.includes(id)))
         add(id, id === 'self' ? '我参与的' : person(id).name);
     }
     return bar;
   }
+  function threadTitle(c) {
+    return '《' + (c.decision?.projectTitle || '同一件事') + '》';
+  }
   function renderStories() {
     if (filter === 'away' && !index.away.length) filter = 'all';
     order = readingOrder(index, filter, partner);
+    if (!order.entries.length && filter !== 'all') {
+      filter = 'all';
+      partner = null;
+      order = readingOrder(index);
+    }
     const selected = episode(selectedChapter)?.chapter;
+    if (selected && !order.entries.some(({ chapter }) => chapter === selected)) {
+      // A pending question may have been answered during reading.
+      stopPlayback();
+      filter = selected.decision ? 'choices' : 'all';
+      partner = null;
+      order = readingOrder(index, filter);
+    }
     root.classList.toggle('reading', !!selected);
-    root.classList.toggle('wl-away', filter === 'away');
+    root.classList.toggle('wl-away', queueView());
+    root.classList.toggle('wl-choices', byChoice());
+    const pending = filter === 'pending' && responder(order.pick?.chapter);
+    returnButton.textContent = pending ? '去找' + person(pending.id).name + '  ↗' : '进入现场';
     if (selected) {
+      const target = responder(selected);
       const signature = [
         selected.id,
         selected.sourceEventIds.at(-1),
@@ -563,15 +681,26 @@ export function mountWorldline(host, options) {
         !!director?.model,
         filter,
         state.worldId,
-        state.chapters.find((c) => c.previousId === selected.id)?.id,
+        index.sequels
+          .get(selected.id)
+          ?.map((c) => c.id)
+          .join('-'),
+        lead(selected),
+        target?.chapterId,
+        target?.id,
+        target && person(target.id).worldId,
+        selected.actorIds.map((id) => person(id).worldId).join('-'),
       ].join('/');
       if (signature !== activeReading) {
         const top = body.scrollTop;
+        const decisionOpen = activeReading && body.querySelector('.wl-motive')?.open;
         const expanded = activeReading && body.querySelector('.wl-chapter-source')?.open;
         renderChapter(selected);
         activeReading = signature;
         body.scrollTop = top;
         if (expanded) body.querySelector('.wl-chapter-source').open = true;
+        const motive = body.querySelector('.wl-motive');
+        if (decisionOpen && motive) motive.open = true;
       }
       renderControls();
       return;
@@ -592,17 +721,44 @@ export function mountWorldline(host, options) {
           bar.scrollLeft += chosen.left - viewport.left - (viewport.width - chosen.width) / 2;
       }
     };
-    if (filter === 'away') {
+    if (queueView()) {
       const total = order.entries.length;
       const count = order.unread.length;
-      const next = order.entries.indexOf(order.pick) + 1;
-      coverCopy.querySelector('.wl-current-label').textContent =
-        '离场后  /  ' + timeLabel(awaySince) + ' — ' + timeLabel(awayUntil);
-      coverCopy.querySelector('.wl-current-world').textContent = '你离开后的 ' + total + ' 集';
-      coverCopy.querySelector('.wl-current-person').textContent = count
-        ? '还有 ' + count + ' 集未读 · ' + excerpt(order.pick.chapter.title, 20)
-        : '已全部读完 · 可以回到现场，听听他们现在的想法。';
-      resume.textContent = count ? '从第 ' + next + ' 集读起  ›' : '从头重读  ›';
+      const label = coverCopy.querySelector('.wl-current-label');
+      const title = coverCopy.querySelector('.wl-current-world');
+      const subtitle = coverCopy.querySelector('.wl-current-person');
+      if (byChoice()) {
+        const c = order.pick.chapter;
+        const fresh = order.unread.filter((item) => item.awayEvents.length).length;
+        label.textContent =
+          filter === 'thread'
+            ? '同一件事  /  共 ' + total + ' 集'
+            : fresh
+              ? '离场后  /  ' + fresh + ' 个新选择'
+              : '他们的抉择  /  共 ' + total + ' 集';
+        title.textContent = filter === 'thread' ? threadTitle(c) : c.title;
+        subtitle.textContent = [
+          person(c.decision.actorId).name,
+          c.episodeTag,
+          filter === 'thread' ? c.title : c.decision.projectTitle && threadTitle(c),
+        ]
+          .filter(Boolean)
+          .join(' · ');
+        if (filter === 'pending') {
+          label.textContent = '还没说完的事  /  ' + total + ' 件';
+          title.textContent = threadTitle(c);
+          const who = index.pending.get(c.decision.projectId);
+          subtitle.textContent = c.title + ' · 等' + person(who.id).name + '回应';
+        }
+        resume.textContent = count || filter === 'pending' ? '读这一集  ›' : '从头重读  ›';
+      } else {
+        label.textContent = '离场后  /  ' + timeLabel(awaySince) + ' — ' + timeLabel(awayUntil);
+        title.textContent = '你离开后的 ' + total + ' 集';
+        subtitle.textContent = count
+          ? '还有 ' + count + ' 集未读 · ' + excerpt(order.pick.chapter.title, 20)
+          : '已全部读完 · 可以回到现场，听听他们现在的想法。';
+        resume.textContent = count ? '从第 ' + order.pick.number + ' 集读起  ›' : '从头重读  ›';
+      }
       const list = element('div', 'wl-stories wl-queue');
       let n = 0;
       for (const [stamp, episodes] of episodeDays(order.entries)) {
@@ -661,12 +817,14 @@ export function mountWorldline(host, options) {
 
   function storyCard(entry, n) {
     const { chapter: c, events } = entry;
-    const queued = filter === 'away';
+    const queued = queueView();
     const feature = queued ? entry === order.pick : n === 0;
     const card = button('', () => openStory(c.id), 'wl-story' + (feature ? ' wl-feature' : ''));
+    card.dataset.episode = String(entry.number);
     const copy = element('div', 'wl-story-copy');
     const meta = element('div', 'wl-story-meta');
-    if (queued) meta.append(element('strong', 'wl-episode-no', '第 ' + (n + 1) + ' 集'));
+    if (queued || c.decision)
+      meta.append(element('strong', 'wl-episode-no', '第 ' + entry.number + ' 集'));
     const tag =
       c.episodeTag ||
       (c.ongoing ? '正在发生' : c.edition ? '短篇' : c.previousId ? '重逢' : '纪实');
@@ -674,7 +832,7 @@ export function mountWorldline(host, options) {
     meta.append(element('span', '', queued ? tag : worldName(c.worldId) + ' · ' + tag));
     if (badge) meta.append(element('span', 'wl-recorded', badge));
     const stamp = queued
-      ? new Date(entry.awayAt).toLocaleTimeString('zh-CN', {
+      ? new Date(entry.awayAt ?? c.updatedAt).toLocaleTimeString('zh-CN', {
           hour: '2-digit',
           minute: '2-digit',
           hour12: false,
@@ -682,7 +840,23 @@ export function mountWorldline(host, options) {
       : timeLabel(c.updatedAt);
     meta.append(element('time', '', stamp));
     if (isUnread(c)) meta.prepend(element('span', 'wl-new-dot'));
-    copy.append(meta, element('h3', '', c.title), element('p', '', excerpt(c.summary, 126)));
+    const d = c.decision;
+    if (d?.projectTitle && filter !== 'thread')
+      meta.insertBefore(
+        element('span', 'wl-project-name', threadTitle(c)),
+        meta.querySelector('time'),
+      );
+    const pending = index.pending.get(d?.projectId);
+    if (pending?.chapterId === c.id)
+      meta.insertBefore(
+        element('span', 'wl-awaiting', '等' + person(pending.id).name + '回应'),
+        meta.querySelector('time'),
+      );
+    const teaser = episodeHook(entry);
+    if (d?.broadcast)
+      meta.insertBefore(element('span', 'wl-score-tag', '可试听'), meta.querySelector('time'));
+    const correspondence = d && events.some((e) => e.type === 'letter');
+    copy.append(meta, element('h3', '', c.title), element('p', '', excerpt(teaser, d ? 64 : 126)));
     const participants = element('div', 'wl-story-people');
     for (const id of c.actorIds.slice(0, 4)) {
       const a = person(id);
@@ -691,7 +865,13 @@ export function mountWorldline(host, options) {
       participants.append(img);
     }
     participants.append(
-      element('span', 'byline', c.actorIds.map((id) => person(id).name).join(' · ')),
+      element(
+        'span',
+        'byline',
+        correspondence
+          ? person(d.actorId).name + ' 写给 ' + person(d.otherId).name
+          : c.actorIds.map((id) => person(id).name).join(' · '),
+      ),
       element('b', '', isUnread(c) ? '阅读 ↗' : '重读 ↗'),
     );
     copy.append(participants);
@@ -699,11 +879,138 @@ export function mountWorldline(host, options) {
     return card;
   }
 
+  // Replay the exact eight beats saved with this episode, even after
+  // another pair takes the frequency. The world and its radio stay untouched.
+  function scorePlayer(c) {
+    const score = c.decision.broadcast;
+    if (
+      !score ||
+      !window.AudioContext ||
+      !c.sourceEventIds.includes(score.sourceId) ||
+      !Array.isArray(score.notes) ||
+      score.notes.length !== 8 ||
+      !score.notes.every((n) => Number.isInteger(n) && n >= 0 && n <= 127)
+    )
+      return null;
+    const bars = score.notes.map((pitch, i) => {
+      const bar = element('i', score.authors?.length === 2 && i >= 4 ? 'wl-part-two' : '');
+      bar.style.height = (pitch ? Math.min(29, Math.max(8, pitch - 48)) : 2) + 'px';
+      return bar;
+    });
+    const beats = element('div', 'wl-beats', bars);
+    beats.setAttribute('aria-hidden', 'true');
+    const listen = button(
+      '试听八拍',
+      async () => {
+        if (stopScore) return stopScore();
+        pausePlayback();
+        let audio, silence, frame;
+        const stop = () => {
+          stopScore = null;
+          cancelAnimationFrame(frame);
+          silence?.();
+          audio?.close().catch(() => {});
+          listen.textContent = '再听一次';
+          listen.setAttribute('aria-pressed', 'false');
+          for (const bar of bars) bar.classList.remove('playing');
+        };
+        stopScore = stop;
+        listen.textContent = '停止试听';
+        listen.setAttribute('aria-pressed', 'true');
+        try {
+          audio = new AudioContext();
+          await audio.resume();
+          if (stopScore !== stop) return;
+          const start = audio.currentTime;
+          silence = playScore(audio, score);
+          let last = -1;
+          const animate = () => {
+            const beat = Math.min(7, Math.floor((audio.currentTime - start) / BEAT_SECONDS));
+            if (audio.currentTime - start >= 4 || !listen.isConnected) return stop();
+            if (beat !== last) {
+              bars[last]?.classList.remove('playing');
+              bars[beat].classList.add('playing');
+              last = beat;
+            }
+            frame = requestAnimationFrame(animate);
+          };
+          animate();
+        } catch {
+          if (stopScore !== stop) return;
+          stop();
+          notify('暂时无法播放这一段。');
+        }
+      },
+      'wl-listen',
+    );
+    listen.setAttribute('aria-pressed', 'false');
+    return element('div', 'wl-score', listen, beats, element('span', '', score.title));
+  }
+
+  function decisionDetail(c) {
+    const d = c.decision;
+    const actor = person(d.actorId);
+    const peer = d.otherId && person(d.otherId);
+    const change = relationshipChange(d, actor.name, peer?.name);
+    const response = perspective(d, peer?.id);
+    const suggestion = index.advice.get(c.id)?.event;
+    const rows = element('dl', 'wl-options');
+    const used = new Set();
+    for (const [label, value] of [
+      ['缘由', d.reason],
+      [
+        '你的建议',
+        d.adviceId &&
+          (suggestion ? '“' + excerpt(suggestion.text, 64) + '” ' : '') +
+            (d.heeded
+              ? '这一次，' + actor.name + '采纳了你的建议。'
+              : actor.name + '选择了另一条路。'),
+      ],
+      ['没选的路', d.alternative],
+      ['代价', d.cost],
+      ['对方', response && relationshipChange(response, peer.name, actor.name)],
+    ]) {
+      if (!value || used.has(value)) continue;
+      used.add(value);
+      rows.append(element('dt', '', label), element('dd', '', value));
+    }
+    const notes = element('aside', 'wl-decision');
+    if (d.consequence) notes.append(element('p', 'wl-result', d.consequence));
+    if (change) notes.append(element('p', 'wl-shift', change));
+    if (rows.childElementCount) {
+      const detail = element(
+        'details',
+        'wl-motive',
+        element('summary', '', actor.name + '的取舍'),
+        rows,
+      );
+      detail.addEventListener('toggle', () => {
+        if (!detail.open) return;
+        pausePlayback();
+        // The control may sit just above the fixed reader controls.
+        if (detail.getBoundingClientRect().bottom > body.getBoundingClientRect().bottom)
+          detail.scrollIntoView({ block: 'nearest' });
+      });
+      notes.append(detail);
+    }
+    return notes.childElementCount ? notes : null;
+  }
   function renderChapter(c) {
+    stopScore?.();
     const events = episode(c.id).events;
-    const elsewhere = c.worldId !== state.worldId;
+    const leadId = lead(c);
+    const target = responder(c);
+    const focus = target?.id || leadId;
+    const targetWorld = focus ? person(focus).worldId : c.worldId;
+    const elsewhere = targetWorld !== state.worldId;
     const returning = elsewhere && state.worldId !== 'origin';
-    joinNow.textContent = returning ? '先返航 ↗' : elsewhere ? '查看航路 ↗' : '参与此刻 ↗';
+    joinNow.textContent = target
+      ? '去找' + person(focus).name + ' ↗'
+      : returning
+        ? '先返航 ↗'
+        : elsewhere
+          ? '查看航路 ↗'
+          : '参与此刻 ↗';
     const page = element('article', 'wl-chapter');
     const head = element(
       'div',
@@ -717,10 +1024,33 @@ export function mountWorldline(host, options) {
       ),
       element('span', '', worldName(c.worldId) + '  /  ' + timeLabel(c.updatedAt)),
     );
+    if (history.length) {
+      head.insertBefore(
+        button('‹ 返回刚才一集', backToStory, 'wl-back wl-return-chapter'),
+        head.firstChild,
+      );
+    }
+    const previous = episode(c.previousId)?.chapter;
+    if (previous && previous !== c && previous.updatedAt <= c.updatedAt) {
+      const earlier = button(
+        '前情 · 第 ' + episode(previous.id).number + ' 集',
+        () => followStory(previous.id),
+        'wl-back wl-previous',
+      );
+      earlier.title = previous.title;
+      earlier.setAttribute('aria-label', earlier.textContent + ' ' + previous.title);
+      head.insertBefore(earlier, head.lastChild);
+    }
     const cover = coverFor(c);
-    const byline = element('div', 'chapter-cast');
+    const byline = element(
+      'div',
+      'chapter-cast',
+      element('strong', 'wl-episode-no', '第 ' + episode(c.id).number + ' 集'),
+    );
+    const letter = c.decision && events.some((e) => e.type === 'letter');
     for (const id of c.actorIds) {
       const a = person(id);
+      if (letter && id === c.decision.otherId) byline.append(element('span', '', '写给'));
       byline.append(avatar(a.name, a.color, true, id), element('span', '', a.name));
     }
     const badge = provenance(c, events);
@@ -799,6 +1129,13 @@ export function mountWorldline(host, options) {
       .filter(Boolean)
       .map((line) => element('p', '', line));
     const story = element('div', 'story-prose', paragraphs);
+    const reading = element('div', 'wl-reading-text', story);
+    if (c.decision) {
+      const player = scorePlayer(c);
+      if (player) reading.append(player);
+      const detail = decisionDetail(c);
+      if (detail) reading.append(detail);
+    }
     const timeline = element('div', 'wl-chapter-events');
     for (const event of events)
       timeline.append(
@@ -814,7 +1151,9 @@ export function mountWorldline(host, options) {
               'wl-caption',
               event.actorName +
                 ' · ' +
-                (EVENT_LABELS[event.type] || '现场') +
+                (c.decision?.action === event.type
+                  ? c.episodeTag || '做出选择'
+                  : EVENT_LABELS[event.type] || '现场') +
                 (event.voice === 'model'
                   ? ' · 本机模型'
                   : event.voice === 'policy'
@@ -833,14 +1172,25 @@ export function mountWorldline(host, options) {
       timeline,
     );
     const footer = element('div', 'story-return');
-    for (const id of c.actorIds) {
+    if (target) {
+      const hint = element('p', 'wl-pending', '轮到' + person(focus).name + '回应了。');
+      if (target.chapterId !== c.id)
+        hint.append(button('读到最新一集  ›', () => followStory(target.chapterId), 'edition-link'));
+      footer.append(hint);
+    }
+    for (const id of [focus, ...c.actorIds.filter((id) => id !== focus)].filter(Boolean)) {
       const a = person(id);
       if (id !== 'self' && id !== state.actorId && a.worldId)
         footer.append(
           button(
-            '去找' + a.name,
-            () => visitScene({ mode: 'find', id, chapterId: c.id }),
-            'wl-button wl-button-primary',
+            (a.worldId === state.worldId ? '去找' : '去' + worldName(a.worldId) + '找') + a.name,
+            () =>
+              visitScene({
+                mode: 'find',
+                id,
+                chapterId: id === target?.id ? target.chapterId : c.id,
+              }),
+            'wl-button ' + (id === focus ? 'wl-button-primary' : 'wl-button-quiet'),
           ),
         );
     }
@@ -851,26 +1201,49 @@ export function mountWorldline(host, options) {
           'wl-crossing',
           returning
             ? '你现在位于' + worldName(state.worldId) + '。先返航，再去找他们。'
-            : '沿航路前往' + worldName(c.worldId) + '，继续这段故事。',
+            : '沿航路前往' + worldName(targetWorld) + '，继续这段故事。',
         ),
       );
     }
     if (!footer.childElementCount)
       footer.append(button('回到现场', visitScene, 'wl-button wl-button-primary'));
-    const previous = episode(c.previousId)?.chapter;
-    const sequel = state.chapters.find((x) => x.previousId === c.id);
-    const link = element('div', 'story-return');
-    if (previous)
-      link.append(button('前情 · ' + previous.title, () => openStory(previous.id), 'edition-link'));
-    if (sequel)
-      link.append(button('后来 · ' + sequel.title, () => openStory(sequel.id), 'edition-link'));
+    const link = element('nav', 'story-return wl-linked');
+    link.setAttribute('aria-label', '后续故事');
+    const dialogue = index.advice.get(c.id)?.chapter;
+    if (dialogue && dialogue !== previous)
+      link.append(
+        button(
+          '回看你的建议 · 第 ' + episode(dialogue.id).number + ' 集',
+          () => followStory(dialogue.id),
+          'edition-link',
+        ),
+      );
+    for (const sequel of index.sequels.get(c.id) || []) {
+      const response = index.advice.get(sequel.id)?.chapter === c;
+      const label = response ? '听过你的建议后' : '后来';
+      link.append(
+        button(label + ' · ' + sequel.title, () => followStory(sequel.id), 'edition-link'),
+      );
+    }
+    const project = c.decision?.projectId;
+    if (project && filter !== 'thread') {
+      const count = readingOrder(index, 'thread', project).entries.length;
+      if (count > 1)
+        link.append(
+          button(
+            '连读' + threadTitle(c) + ' · ' + count + ' 集',
+            () => showList('thread', project),
+            'edition-link wl-thread-link',
+          ),
+        );
+    }
     page.append(
       head,
       cover,
       element('h3', 'wl-chapter-title', c.title),
       byline,
       tools,
-      story,
+      reading,
       footer,
     );
     if (link.childElementCount) page.append(link);
@@ -1137,7 +1510,7 @@ export function mountWorldline(host, options) {
           ? '想走近，再聊一会儿'
           : intent?.kind === 'invite'
             ? '留着一个想一起做的邀请'
-            : '在自己的节奏里生活';
+            : actor.drive?.focus || '在自己的节奏里生活';
       const card = element(
         'article',
         'wl-resident',
@@ -1152,7 +1525,8 @@ export function mountWorldline(host, options) {
             element('span', '', worldName(actor.worldId)),
           ),
         ),
-        element('p', 'wl-resident-goal', actor.goal || '留意身边的人和事。'),
+        element('p', 'wl-resident-goal', actor.drive?.want || actor.goal || '留意身边的人和事。'),
+        actor.drive?.fear && element('p', 'wl-fear', element('span', '', '顾虑'), actor.drive.fear),
         element(
           'div',
           'wl-resident-intent',
@@ -1178,8 +1552,17 @@ export function mountWorldline(host, options) {
           bond.visits ? '同行 ' + bond.visits + ' 次' : null,
           bond.kept ? '履约 ' + bond.kept + ' 次' : null,
         ].filter(Boolean);
-        if (Number.isFinite(bond.closeness)) info.push('亲近度 ' + bond.closeness);
-        if (!info.length && !bond.promise) continue;
+        const turning = index.choices.findLast(
+          ({ chapter: { decision: d } }) => perspective(d, actor.id)?.otherId === id,
+        );
+        const change =
+          turning &&
+          relationshipChange(
+            perspective(turning.chapter.decision, actor.id),
+            actor.name,
+            peer.name,
+          );
+        if (!info.length && !bond.promise && !turning && !bond.boundary) continue;
         const line = element('div', 'wl-bond');
         const shared = index.all.some(
           ({ chapter: c }) => c.actorIds.includes(actor.id) && c.actorIds.includes(id),
@@ -1189,9 +1572,26 @@ export function mountWorldline(host, options) {
             button('和' + peer.name + '的故事  ›', () => showList(actor.id, id), 'wl-bond-link'),
           );
         else line.append(element('b', '', '和' + peer.name));
-        line.append(element('span', '', info.join(' · ')));
+        if (!turning && info.length) line.append(element('span', '', info.join(' · ')));
+        if (blocked(actor, peer)) line.append(element('span', 'wl-strain', '暂时不想同行'));
+        if (bond.boundary) line.append(element('blockquote', 'wl-boundary', bond.boundary));
+        if (turning) {
+          if (change) line.append(element('p', 'wl-change-last', change));
+          line.append(
+            button(
+              '回看《' + turning.chapter.title + '》',
+              () => {
+                tab = 'stories';
+                filter = 'choices';
+                partner = null;
+                openStory(turning.chapter.id);
+              },
+              'wl-moment-link',
+            ),
+          );
+        }
         const memory = knownEvents.get(bond.lastWordsId);
-        if (memory?.actorId === id && memory.witnessIds?.includes(actor.id)) {
+        if (!turning && memory?.actorId === id && memory.witnessIds?.includes(actor.id)) {
           line.append(
             element(
               'blockquote',
@@ -1237,7 +1637,7 @@ export function mountWorldline(host, options) {
       list.append(card);
     }
     body.replaceChildren(
-      element('p', 'wl-section-note', '看看他们在忙什么，翻一翻两个人之间的故事。'),
+      element('p', 'wl-section-note', '看看他们想要什么，又在顾虑什么。'),
       list,
       button('回到现场相遇', visitScene, 'wl-button wl-button-primary'),
     );
@@ -1259,5 +1659,5 @@ export function mountWorldline(host, options) {
     host.removeEventListener('close', onHostClose);
   }
 
-  return { update, dispose };
+  return { update, dispose, openStory };
 }

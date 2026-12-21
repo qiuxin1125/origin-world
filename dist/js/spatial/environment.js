@@ -1066,6 +1066,15 @@ function makeOrigin(group, interactions) {
   [-3.65, -0.75].forEach((x) =>
     [-0.24, 0.84].forEach((z) => box(table, 0.12, 0.9, 0.12, x, 0.43, z, wood)),
   );
+  const desk = new THREE.Group();
+  desk.position.set(-3.42, 1.238, 0.66);
+  desk.rotation.y = 0.24;
+  table.add(desk);
+  box(desk, 0.48, 0.075, 0.24, 0, 0.036, 0, wood);
+  box(desk, 0.688, 0.32, 0.035, 0, 0.222, -0.018, wood).rotation.x = -0.13;
+  const placard = sign(desk, '阅览架', 0, 0.224, 0.004, 0.65, 0.29, { small: '群岛会客厅' });
+  placard.rotation.x = -0.13;
+  interactions.push({ id: 'desk', kind: 'desk', label: '翻阅展签', mesh: desk, radius: 2.65 });
   // A tangible photograph, lying on the table. Main controls a separate held copy.
   const photo = new THREE.Group();
   photo.position.set(-2.55, 1.014, 0.4);
@@ -1192,6 +1201,7 @@ function makeOrigin(group, interactions) {
   return {
     door,
     photo,
+    placard,
     camera,
     mounted,
     portals: [passage, forestPassage],
@@ -1558,6 +1568,23 @@ export function createEnvironment(worldId = 'origin') {
     },
     applyState(state) {
       doorGoal = state.doorOpen ? -Math.PI * 0.52 : 0;
+      if (objects.placard) {
+        const plate = objects.placard,
+          publication = state.readingDesk;
+        if (plate.userData.id !== publication?.sourceId) {
+          plate.userData.id = publication?.sourceId;
+          const texture = plate.material.map;
+          plate.material.map = textCanvas(
+            publication?.title || '阅览架',
+            1024,
+            456,
+            '#28493d',
+            '#f4ebd6',
+            publication ? '群岛阅览架  ·  翻阅展签' : '群岛会客厅',
+          );
+          texture.dispose();
+        }
+      }
       if (objects.photo)
         objects.photo.visible =
           !state.photoMounted && (!state.photoOwner || state.photoOwner === 'table');

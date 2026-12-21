@@ -1,6 +1,8 @@
 import { ensureSocialState, isSocialAction, performSocialAction } from './social.js';
 
 import { freeSpot, canStand } from './navigation.js';
+import { onsiteChoice } from './onsite.js';
+import { rememberAdvice } from './ambitions.js';
 import { liveMoment } from './afterhours.js';
 import { actLife, meetingFor } from './life.js';
 import { collectStories, saveEdition } from './stories.js';
@@ -356,6 +358,7 @@ export function createSpatialStore(options = {}) {
   }
   function perform(type, payload, draft, time) {
     const actor = actorIn(draft, draft.actorId);
+    if (type === 'onsiteChoice') return onsiteChoice(draft, time, payload, { id, witnessedEvent });
     if (type === 'liveMoment')
       return liveMoment(draft, time, payload, { id, witnessedEvent, setPosition, mountPhoto });
     if (type === 'saveEdition') return saveEdition(draft, payload);
@@ -761,6 +764,28 @@ export function createSpatialStore(options = {}) {
           ...link,
         });
         if (!resident) return { eventId: source.id };
+        const project =
+          followUp?.decision &&
+          draft.works.find((w) => w.projectId === followUp.decision.projectId);
+        // Never let a comment about a finished story leak into the next one.
+        const pending =
+          project || (!followUp && draft.works.find((w) => !w.closed && w.next === resident.id));
+        if (
+          (!payload.chapterId || followUp) &&
+          !pending?.closed &&
+          (!followUp?.decision || project) &&
+          (!pending || [pending.owner, pending.peer].includes(resident.id))
+        ) {
+          const context =
+            followUp || (pending && draft.chapters.find((c) => c.id === pending.previousId));
+          // Quoting an earlier line is a question, not a fresh instruction.
+          rememberAdvice(
+            resident,
+            { ...source, text: text.replace(/「[^」]*」|“[^”]*”|《[^》]*》/g, '') },
+            context,
+          );
+        }
+        const advice = resident.advice?.eventId === source.id && resident.advice;
         const past = [...resident.memories]
           .reverse()
           .find(
@@ -788,6 +813,21 @@ export function createSpatialStore(options = {}) {
           if (bond?.promise) reply = '我还惦记着去' + bond.promise.label + '的约定。你也想去吗？';
           else if (last?.type === 'note') reply = '那页手记我还留着。你会怎么回答？';
         }
+        if (!payload.answer) {
+          if (advice)
+            reply = {
+              verify: '好，我会想想还有什么没核实。至于要不要继续，我得自己拿主意。',
+              share: '你也希望它能让别人看见？我得先想清楚，有哪些是我能做主的。',
+              protect: '我听见了。这件事能走到哪儿，我心里也有一条线。',
+              repair: '我也有话没说完。让我想想该怎么开口。',
+            }[advice.intent];
+          else if (project)
+            reply = project.closed
+              ? '这件事已经有了结果。' + project.status
+              : project.next === resident.id
+                ? '这回该我回答了。我怕' + resident.drive.fear + '。'
+                : '我说完了。现在得听听对方怎么想。';
+        }
         const event = witnessedEvent(draft, time, 'reply', resident, reply, {
           ...link,
           speechId: source.id,
@@ -801,7 +841,12 @@ export function createSpatialStore(options = {}) {
           m.due = Math.max(m.due, time + 2700);
           m.until = Math.max(m.until, time + 55000);
         }
-        return { eventId: source.id, replyId: event.id, reply };
+        return {
+          eventId: source.id,
+          replyId: event.id,
+          reply,
+          ...(advice ? { adviceId: source.id } : {}),
+        };
       }
       case 'agentStep': {
         const agent = actorIn(draft, payload.actorId);

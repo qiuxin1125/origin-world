@@ -1,3 +1,5 @@
+import { onsitePlan } from './onsite.js';
+import { choiceRequest } from './choices.js';
 import { prose } from './stories.js';
 import { choosePartner, planTurn, personalContext } from './life.js';
 
@@ -40,10 +42,14 @@ export function createDirector(store, getState, canSee, notify, isTalking) {
       actor = state.actors.find((a) => a.id === actorId);
     const partner =
       state.actorId === 'self' ? state.self : state.actors.find((a) => a.id === state.actorId);
+    const awaiting = state.works.find((w) => !w.closed && w.next === actor.id);
+    const focus = awaiting
+      ? '\n眼下你对《' + awaiting.title + '》还有决定没做。先听取意见，别许诺结果，也不要泄露原文。'
+      : '';
     const result = await infer(
       {
         task: 'speak',
-        context: personalContext(state, actor, partner) + '\n对方刚刚说 ' + text,
+        context: personalContext(state, actor, partner) + focus + '\n对方刚刚说 ' + text,
         choices: ['say'],
       },
       signal,
@@ -89,9 +95,66 @@ export function createDirector(store, getState, canSee, notify, isTalking) {
     );
     return !signal.aborted && ((retry && save(retry.text)) || arrange());
   }
+  let walk = null,
+    waitForVisitor = null;
+  function holdForAdvice(id) {
+    const state = getState();
+    if (!state.works.some((w) => !w.closed && w.next === id)) return;
+    waitForVisitor = { id, until: Date.now() + 45000, eventCount: state.events.length };
+    if (walk?.pair.includes(id)) walk = null;
+  }
+  // This short-lived path is intentionally outside the save. An abandoned
+  // approach does not count as an encounter, a promise or a completed scene.
+  function approach(now, snapshot) {
+    const current = onsitePlan(snapshot, now);
+    if (!current || (walk && walk.until < now)) {
+      walk = null;
+      return false;
+    }
+    const { plan, ready } = current;
+    if (walk?.token !== current.walk.token) walk = { ...current.walk, until: now + 65000 };
+    next = now + 950;
+    const [from, to] = walk.pair;
+    if (!ready || !canSee(from, to)) return true;
+    // Stop each resident before speaking. An intervening conversation,
+    // takeover or new request invalidates the inference at commit.
+    walk.phase = 'discuss';
+    const request = walk;
+    pending = request.token;
+    infer(choiceRequest(plan))
+      .then((output) => {
+        if (document.hidden || isTalking() || walk !== request || !canSee(from, to)) return;
+        store.act('onsiteChoice', { token: request.token, output });
+      })
+      .finally(() => {
+        if (walk === request) walk = null;
+        pending = null;
+      });
+    return true;
+  }
   function tick(now, busy) {
     const state = getState();
-    if (!state.socialSettings.enabled || document.hidden || busy) return;
+    if (!state.socialSettings.enabled || document.hidden || busy) {
+      walk = null;
+      return;
+    }
+    if (
+      walk &&
+      (walk.worldId !== state.worldId ||
+        walk.pair.includes(state.actorId) ||
+        state.meetings.length ||
+        state.actors.some((a) => walk.pair.includes(a.id) && (a.held || a.socialIntent)))
+    )
+      walk = null;
+    if (
+      waitForVisitor &&
+      (now >= waitForVisitor.until ||
+        !state.actors.some((a) => a.id === waitForVisitor.id && a.worldId === state.worldId) ||
+        state.events
+          .slice(waitForVisitor.eventCount)
+          .some((e) => e.type === 'speech' && e.to === waitForVisitor.id))
+    )
+      waitForVisitor = null;
     for (const m of state.meetings) {
       if (m.worldId !== state.worldId) continue;
       if (
@@ -138,15 +201,21 @@ export function createDirector(store, getState, canSee, notify, isTalking) {
           pending = null;
         });
     }
-    if (now < next || state.meetings.length >= 2) return;
+    if (pending || waitForVisitor || now < next || state.meetings.length >= 2) return;
+    const snapshot = store.snapshot();
+    if (approach(now, snapshot)) return;
     next = now + 6500;
-    const pair = choosePartner(store.snapshot(), now);
+    const pair = choosePartner(snapshot, now);
     if (pair) store.act('meet', { from: pair.from, to: pair.to });
   }
   return {
     tick,
     reply,
     edit,
+    holdForAdvice,
+    walkFor(id) {
+      return walk?.pair.includes(id) ? walk : null;
+    },
     get model() {
       return model;
     },

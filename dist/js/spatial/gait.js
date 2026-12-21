@@ -5,6 +5,10 @@ import { Vector3, Quaternion, MathUtils } from '../../vendor/three/three.module.
 const { clamp, lerp, damp } = MathUtils;
 const delta = (x) => Math.atan2(Math.sin(x), Math.cos(x));
 const smooth = (t) => t * t * (3 - 2 * t);
+// Limit peak swing speed with a short acceleration and a constant
+// middle phase. A clipped ease-in-out can land before its foot arrives.
+const ramp = (t, a) => (t < a ? (t * t) / (2 * a) : t - 0.5 * a);
+const glide = (t, a) => (t < 0.5 ? ramp(t, a) / (1 - a) : 1 - ramp(1 - t, a) / (1 - a));
 const up = new Vector3(0, 1, 0),
   right = new Vector3(1, 0, 0);
 
@@ -41,7 +45,8 @@ export function createFootsteps(length = 0.78) {
     const turn = previous ? delta(yaw - previous.yaw) : 0;
     previous = { x: root.x, z: root.z, yaw };
     // Teleports, world switches and the selfie camera are not giant strides.
-    if (!feet || travel > 0.18 || Math.abs(turn) > 0.55 || dt <= 0) {
+    const reset = !feet || travel > 0.18 || Math.abs(turn) > 0.55 || dt <= 0;
+    if (reset) {
       swing = null;
       feet = [1, -1].map((side) => locate(root, yaw, side, width));
       sway = arms = bob = 0;
@@ -58,14 +63,16 @@ export function createFootsteps(length = 0.78) {
         if (error[1 - next] > error[next] + 0.03) next = 1 - next;
         const support = localFoot(root, yaw, feet[1 - next]);
         const remaining = clamp(support.z + 0.018 + step * 0.5, 0.19, step);
-        const stride = Math.min(step * 0.5, 0.058 + 0.65 * remaining);
+        const stride = Math.min(step * 0.5, 0.042 + 0.6 * remaining);
         swing = {
           from: { ...feet[next] },
           progress: 0,
           remaining,
           stride,
           walking: moving,
-          height: moving ? 0.054 : 0.024,
+          height: moving
+            ? 0.009 + 0.034 * (remaining / step)
+            : clamp(error[next] * 0.1, 0.007, 0.016),
         };
       }
       if (swing) {
@@ -76,25 +83,27 @@ export function createFootsteps(length = 0.78) {
           s.from = { ...feet[next] };
           s.progress = 0;
           s.walking = false;
-          s.height = 0.02;
+          s.height = s.from.lift > 0.01 ? 0.008 : 0.016;
         }
-        const amount = s.walking ? Math.max(travel / s.remaining, dt * 1.35) : dt * 4.4;
-        const u = Math.min(1, s.progress + Math.max(amount, Math.abs(turn) / 0.66));
+        // A pivot can be followed by a short step while the torso is
+        // still turning. Heading changes must not advance that step.
+        const amount = s.walking ? Math.max(travel / s.remaining, dt * 1.7) : dt * 4.45;
+        const u = Math.min(1, s.progress + amount);
         const side = next ? -1 : 1;
         const lead = s.walking ? s.stride + (1 - u) * s.remaining : 0;
         const goal = locate(root, yaw, side, width, lead);
-        const blend = smooth(u);
+        const blend = s.walking ? glide(u, 0.25) : smooth(u);
         const foot = feet[next];
         const dx = lerp(s.from.x, goal.x, blend) - foot.x;
         const dz = lerp(s.from.z, goal.z, blend) - foot.z;
-        const fraction = Math.min(1, (dt * 3.35) / (Math.hypot(dx, dz) || 0.001));
+        const fraction = Math.min(1, (dt * 3.66) / (Math.hypot(dx, dz) || 0.001));
         foot.x += dx * fraction;
         foot.z += dz * fraction;
         s.progress = u;
         foot.yaw = s.from.yaw + delta(yaw - s.from.yaw) * blend;
         foot.lift = s.height * Math.sin(Math.PI * u) ** 2 + (s.from.lift || 0) * (1 - blend);
         foot.pitch =
-          s.height * 2 * Math.sin(2 * Math.PI * u) * Math.sin(Math.PI * u) +
+          s.height * (s.walking ? 1.48 : 0.47) * Math.sin(2 * Math.PI * u) * Math.sin(Math.PI * u) +
           (s.from.pitch || 0) * (1 - blend);
         if (u >= 1 && fraction === 1) {
           swing = null;
@@ -116,22 +125,22 @@ export function createFootsteps(length = 0.78) {
       const rotation = clamp(delta(foot.yaw - yaw), -0.67, 0.67) + side * 0.075;
       // Roll around the toe at push-off. Forefoot contact stays at the
       // same spot as the heel arcs forward, rather than sinking below it.
-      const roll = smooth(clamp((-z / step - 0.29) / 0.23, 0, 1)) * 0.18;
+      const roll = smooth(clamp((-z / step - 0.25) / 0.29, 0, 1)) * 0.145;
       const pitch = roll + (foot.pitch || 0);
       return { x, z, rotation, pitch, lift: foot.lift || 0 };
     });
     const weight =
       clamp(travel / (dt || 1), 0, 1) *
-      (0.024 + 0.016 * Math.cos(2 * Math.PI * ((swing?.progress || 0) + 0.105)));
+      (0.025 + 0.014 * Math.cos(2 * Math.PI * ((swing?.progress || 0) + 0.108)));
     bob = damp(bob, walking ? weight : 0, walking ? 31 : 10, dt);
     const target = swing ? (next ? 1 : -1) * Math.sin(Math.PI * swing.progress) : 0;
     sway = damp(sway, target, 16, dt);
     arms = damp(arms, clamp((pose[0].z - pose[1].z) / step, -1, 1), 20, dt);
-    return { feet: pose, sway, arms, bob };
+    return { feet: pose, sway, arms, bob, reset };
   };
 }
 
-function leg(bones, side, scale, base) {
+function leg(bones, side, scale, base, contour, originY) {
   const upper = bones.getNormalizedBoneNode(side + 'UpperLeg');
   const lower = bones.getNormalizedBoneNode(side + 'LowerLeg');
   const ankle = bones.getNormalizedBoneNode(side + 'Foot');
@@ -157,9 +166,23 @@ function leg(bones, side, scale, base) {
       const { pitch, rotation } = foot;
       const sin = Math.sin(pitch),
         cos = Math.cos(pitch);
-      const pivot = pitch >= 0 ? forefoot : -0.05;
-      const arc = pivot * (1 - cos) + base * sin;
-      const height = base * cos + pivot * sin + foot.lift;
+      let pivot = pitch >= 0 ? forefoot : -0.05;
+      let depth = base,
+        contact = base * cos + pivot * sin;
+      if (contour?.length) {
+        contact = -Infinity;
+        for (const point of contour) {
+          const height = point.y * cos + point.z * sin;
+          if (height > contact) {
+            contact = height;
+            pivot = point.z;
+            depth = point.y;
+          }
+        }
+        contact -= originY;
+      }
+      const arc = pivot * (1 - cos) + depth * sin;
+      const height = contact + foot.lift;
       target.set(
         -(foot.x + Math.sin(rotation) * arc),
         height,
@@ -203,21 +226,24 @@ function leg(bones, side, scale, base) {
 
 // Calibrate from the actual normalized rig, before it takes its first pose.
 // Positions are converted once from scene metres to the VRM's own scale.
-export function createGait(vrm) {
+export function createGait(vrm, soles) {
   const bones = vrm.humanoid;
   const hips = bones.getNormalizedBoneNode('hips');
   const rest = hips.position.clone(),
     scale = vrm.scene.scale.x;
   const originY = vrm.scene.position.y;
-  const legs = ['left', 'right'].map((side) =>
+  const legs = ['left', 'right'].map((side, index) =>
     leg(
       bones,
       side,
       scale,
       bones.getNormalizedBoneNode(side + 'Foot').getWorldPosition(new Vector3()).y - originY,
+      soles?.[index],
+      originY,
     ),
   );
   const cadence = createFootsteps(legs[0].length);
+  let lastDrop;
   return (group, state, dt, weight) => {
     const pose = cadence(group.position, group.rotation.y, dt, state.walking);
     vrm.scene.position.y = originY + (state.groundY || 0);
@@ -231,7 +257,14 @@ export function createGait(vrm) {
     const limit = Math.min(left, right) - blend ** 2 / (4 * slack);
     const pelvis = -pose.bob / scale;
     const overlap = Math.max(0, slack - Math.abs(pelvis - limit));
-    const drop = clamp(Math.min(limit, pelvis) - overlap ** 2 / (4 * slack), -0.065 / scale, 0);
+    const target = clamp(Math.min(limit, pelvis) - overlap ** 2 / (4 * slack), -0.065 / scale, 0);
+    // The support leg sets a hard upper bound on hip height. When
+    // that constraint releases, rise gradually instead of snapping up.
+    const drop =
+      !pose.reset && lastDrop < target
+        ? Math.min(lastDrop + (dt * 0.24) / scale, damp(lastDrop, target, 25, dt))
+        : target;
+    lastDrop = drop;
     hips.position.y += drop;
     legs[0].solve(hips, drop, pose.feet[0]);
     legs[1].solve(hips, drop, pose.feet[1]);

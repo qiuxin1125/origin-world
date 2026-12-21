@@ -1,3 +1,4 @@
+import { blocked, ensureAmbitions } from './ambitions.js';
 // Social visibility and delayed reactions. Meetings run on a separate clock.
 const profiles = {
   wenxi: ['shore', 'archives', 'photography'],
@@ -44,7 +45,7 @@ export function ensureSocialState(state) {
     actor.social ??= { interests: profiles[actor.id] || inferTags(actor.goal) };
     actor.socialIntent ??= null;
   }
-  return state;
+  return ensureAmbitions(state);
 }
 
 function inferTags(text, worldId, hasPhoto = false) {
@@ -76,7 +77,10 @@ function scoreInterest(actor, post) {
 
 function policyDecision(actor, post, state) {
   const score = scoreInterest(actor, post);
-  if (!score) return { kind: 'ignore' };
+  const author =
+    post.actorId === 'self' ? state.self : state.actors.find((a) => a.id === post.actorId);
+  if (!score || !author || blocked(actor, author) || blocked(author, actor))
+    return { kind: 'ignore' };
   const quote = post.text
     ? '你写的「' + compact(post.text, 36) + '」'
     : '这张来自' + worldNames[post.worldId] + '的照片';
@@ -358,6 +362,7 @@ export function performSocialAction(type, payload, state, time, helpers) {
     ).length;
     const accepted =
       !recipient.held &&
+      !blocked(recipient, actor) &&
       !state.meetings.some((m) => m.pair.includes(recipient.id)) &&
       (familiar >= 2 ||
         Boolean(recipient.attitude[actor.id]) ||
@@ -400,6 +405,7 @@ export function performSocialAction(type, payload, state, time, helpers) {
       throw new Error('这段行动已结束或改变。');
     const target = actorIn(state, intent.targetActorId);
     if (!target || target.worldId !== resident.worldId) throw new Error('对方已经离开了这个世界。');
+    if (blocked(resident, target)) throw new Error('对方选择先保持距离。');
     const range = intent.kind === 'affection' ? 1.8 : 2.8;
     if (distance(pose(state, resident.id), pose(state, target.id)) > range)
       throw new Error('还没有真正走到对方身边。');

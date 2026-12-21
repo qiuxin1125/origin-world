@@ -1,3 +1,4 @@
+import { blocked, relationship } from './ambitions.js';
 // Meeting places are spatial affordances. A decision cannot assert an arrival.
 export const places = {
   origin: {
@@ -55,6 +56,14 @@ const lines = {
     '我先看到的是空白。换了你，会往那里放什么？',
   ],
 };
+function canInvite(state, a, b) {
+  if (blocked(a, b) || blocked(b, a)) return false;
+  return !state.works?.some(
+    (w) =>
+      !w.closed && ((w.owner === a.id && w.peer === b.id) || (w.owner === b.id && w.peer === a.id)),
+  );
+}
+
 export function choosePartner(state, now) {
   const here = people(state, state.actorId).worldId;
   const free = state.actors.filter(
@@ -69,13 +78,18 @@ export function choosePartner(state, now) {
   const candidates = [];
   for (const a of free)
     for (const b of free) {
-      if (a === b) continue;
+      if (a === b || !canInvite(state, a, b)) continue;
       const distance = dist(pos(state, a.id), pos(state, b.id));
       if (distance > 12) continue;
       const bond = a.bonds[b.id];
+      // A walk can honour an earlier plan, but it is not a substitute for
+      // a decision when the two already have a history together.
+      if (!bond?.promise && (bond?.visits || 0) >= 2) continue;
+      const mood = relationship(a, b);
       const mutual = a.social.interests.filter((x) => b.social.interests.includes(x)).length;
       const score =
         (bond?.promise?.due <= now ? 30 : 0) +
+        (mood.trust - mood.tension) * 0.06 +
         mutual * 2 +
         Math.min(bond?.visits || 0, 3) -
         distance * 0.32 -
@@ -122,7 +136,14 @@ export function planTurn(state, m) {
       '吧。';
   if (task === 'answer') {
     choices = m.pair.includes(state.actorId) ? [m.place, 'decline'] : [...options, 'decline'];
-    if (actor.held || (bond?.place === m.place && bond?.visits && m.pair.includes(state.actorId))) {
+    if (blocked(actor, partner)) {
+      choices = ['decline'];
+      choice = 'decline';
+      text = '我还没准备好一起走。先给我一点时间吧。';
+    } else if (
+      actor.held ||
+      (bond?.place === m.place && bond?.visits && m.pair.includes(state.actorId))
+    ) {
       choice = 'decline';
       text = '这次我想自己待一会儿。下次见。';
     } else if (!m.pair.includes(state.actorId) && score(preferred) > score(m.place) + 2) {
@@ -173,6 +194,11 @@ export function planTurn(state, m) {
 export function personalContext(state, actor, partner) {
   const bond = actor.bonds?.[partner.id];
   const history = actor.memories
+    .slice(-12)
+    .filter((m) => {
+      const e = state.events.findLast((x) => x.id === m.eventId);
+      return !e?.projectId || e.witnessIds.includes(partner.id);
+    })
     .slice(-8)
     .map(
       (e) =>
@@ -194,7 +220,13 @@ export function personalContext(state, actor, partner) {
     '我叫' +
     actor.name +
     '。我在意的事是' +
-    actor.goal +
+    (actor.goal || '').replace(/[。！]$/, '') +
+    (actor.drive ? '。我想' + actor.drive.want + '，但怕' + actor.drive.fear : '') +
+    (bond?.boundary ? '。我不愿越过的界限是' + bond.boundary : '') +
+    (bond?.trust != null
+      ? '。对对方' +
+        (blocked(actor, partner) ? '仍然有戒心' : bond.trust > 58 ? '很信任' : '还在试探')
+      : '') +
     '。对面是' +
     (partner.id === 'self' ? '来访者' : partner.name) +
     '。' +
@@ -203,7 +235,7 @@ export function personalContext(state, actor, partner) {
       ? '和这个人曾经同行' +
         bond.visits +
         '次，上次去了' +
-        places[bond.worldId][bond.place][0] +
+        (places[bond.worldId]?.[bond.place]?.[0] || '同行的地方') +
         '。' +
         (bond.lastWords ? '那次对方说过「' + bond.lastWords + '」。' : '')
       : '') +
@@ -250,7 +282,7 @@ export function actLife(type, p, state, time, { id, witnessedEvent }) {
       a.worldId !== get(state.actorId).worldId ||
       b.id === 'self' ||
       b.id === state.actorId ||
-      (!human && (a.id === state.actorId || a.id === 'self')) ||
+      (!human && (a.id === state.actorId || a.id === 'self' || !canInvite(state, a, b))) ||
       !state.socialSettings.enabled ||
       [a, b].some(
         (x) =>
@@ -335,9 +367,11 @@ export function actLife(type, p, state, time, { id, witnessedEvent }) {
       const partner = otherId(m, actor.id);
       const previous = actor.bonds[partner];
       const honored = previous?.worldId === m.worldId && previous.promise?.place === m.place;
+      const guarded = previous?.tension > 0 || blocked(actor, get(partner));
+      const gain = guarded ? 0 : honored ? 7 : previous?.place === m.place ? 0 : 2;
       actor.bonds[partner] = {
         ...previous,
-        closeness: Math.min(100, (previous?.closeness || 0) + (honored ? 7 : 2)),
+        closeness: Math.min(100, (previous?.closeness || 0) + gain),
         ...(honored ? { kept: (previous.kept || 0) + 1, promise: null } : {}),
         visits: (actor.bonds[partner]?.visits || 0) + 1,
         place: m.place,
@@ -345,7 +379,7 @@ export function actLife(type, p, state, time, { id, witnessedEvent }) {
         sourceId: event.id,
         worldId: m.worldId,
       };
-      actor.attitude[partner] = { text: '一起去过' + place, sourceId: event.id };
+      if (!guarded) actor.attitude[partner] = { text: '一起去过' + place, sourceId: event.id };
     }
     advance(m, 'reflect', 1400);
     return { eventId: event.id };

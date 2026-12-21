@@ -2,6 +2,8 @@ import { places } from './life.js';
 
 const voices = new Set([
   'speech',
+  'say',
+  'letter',
   'reply',
   'proposal',
   'alternative',
@@ -59,6 +61,7 @@ export function prose(events) {
       if (voices.has(e.type)) {
         const verb =
           {
+            letter: '给' + (e.toName || '对方') + '写道',
             proposal: '问',
             alternative: '换了个主意',
             agreement: '应了下来',
@@ -81,6 +84,7 @@ export function collectStories(state, from) {
   const events = state.events;
   for (let i = from; i < events.length; i++) {
     const e = events[i];
+    if (e.projectId && e.episodeId) continue;
     let key = e.meetingId,
       extra = [],
       title,
@@ -267,6 +271,13 @@ export function exportStory(chapter, events) {
     '《' + chapter.title + '》',
     '源界 · ' + new Date(chapter.updatedAt).toLocaleString('zh-CN'),
     storyText(chapter, events),
+    ...(chapter.decision
+      ? [
+          '当时的选择 · ' + chapter.decision.reason + '。',
+          '付出的代价 · ' + chapter.decision.cost + '。',
+          chapter.decision.consequence,
+        ]
+      : []),
     (chapter.catchUp ? '离线推演' : chapter.background ? '后台记录' : '现场记录') +
       (chapter.edition?.kind === 'model' ? ' · 本机模型改写' : ' · 纪实整理'),
     chapter.catchUp ? '—— 推演记录 ——' : '—— 现场记录 ——',

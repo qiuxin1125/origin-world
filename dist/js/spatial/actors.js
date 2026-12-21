@@ -1,4 +1,5 @@
 import * as THREE from '../../vendor/three/three.module.js';
+import { handTargets } from './acting.js';
 import { loadAvatar, animateAvatar, disposeAvatar } from './avatars.js';
 
 function material(color, options = {}) {
@@ -137,9 +138,10 @@ function carriedPrint(group, avatar) {
     group.worldToLocal(left.getWorldPosition(a));
     group.worldToLocal(right.getWorldPosition(b));
     card.position.lerpVectors(a, b, 0.5);
-    card.scale.x = THREE.MathUtils.clamp(a.distanceTo(b) - 0.014, 0.36, 0.48);
+    card.scale.x = THREE.MathUtils.clamp(a.distanceTo(b) - 0.024, 0.36, 0.48);
     card.quaternion.setFromUnitVectors(x, a.sub(b).normalize());
     card.rotateX(-0.36);
+    card.translateZ(-0.008);
   };
 }
 
@@ -218,6 +220,8 @@ export function createActor({ id, name = '来客', position = [0, 0], owned = fa
       walking = false,
       groundY = 0,
       talking = false,
+      mood = 'neutral',
+      line,
       listening = false,
       carrying = false,
       lookAt,
@@ -228,23 +232,23 @@ export function createActor({ id, name = '来客', position = [0, 0], owned = fa
     const step = Math.min(0.05, Math.max(0, dt));
     phase += step;
     animation.walking = walking;
+    animation.mood = mood;
+    animation.line = line;
     animation.groundY = groundY;
     grounding.position.y = groundY + 0.003;
     const ease = 1 - Math.exp(-step * 9);
     for (const [key, value] of Object.entries({
       motion: walking ? 1 : 0,
       listening: listening ? 1 : 0,
-      carry: carrying ? 1 : 0,
+      ...handTargets(carrying, pose, affectionate),
       talking: talking ? 1 : 0,
-      embrace: pose === 'hug' || affectionate ? 1 : 0,
-      posing: pose === 'photoTogether' ? 1 : 0,
     }))
       animation[key] += (value - animation[key]) * ease;
     animation.lookAt = lookAt;
     if (avatar) {
       animateAvatar(avatar, step, animation, group, phase);
       if (carrying && !print) print = carriedPrint(group, avatar);
-      print?.(carrying && animation.carry > 0.72);
+      print?.(carrying && animation.carry > 0.94);
     } else {
       waiting.rotation.y += step * 0.7;
       glow.material.opacity = 0.35 + Math.sin(phase * 2) * 0.2;

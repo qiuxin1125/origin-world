@@ -1,3 +1,5 @@
+import { propose, choiceRequest, resolveChoice } from './choices.js';
+import { ensureAmbitions, blocked } from './ambitions.js';
 import { places, destination, personalContext } from './life.js';
 import { worldPath, clearLine, freeSpot } from './navigation.js';
 import { prose, excerpt } from './stories.js';
@@ -142,6 +144,7 @@ function route(state, cast, place) {
 // never the participants, coordinates, witness list or a completed visit.
 function plan(state, time, interval) {
   if (!state.socialSettings.enabled) return null;
+  ensureAmbitions(state);
   const carrier = state.actors.find(
     (a) =>
       a.id !== state.actorId &&
@@ -153,7 +156,17 @@ function plan(state, time, interval) {
     const goals = route(state, [carrier], 'gallery');
     if (goals) return { carrier, goals };
   }
-  for (const { a, b, bond, ongoing } of select(state, time, interval)) {
+  const candidates = select(state, time, interval);
+  const obligation = candidates.some(({ bond, ongoing }) => ongoing || bond?.promise);
+  const firstMeeting =
+    !state.chapters.some((c) => c.background || c.decision) && candidates.some((x) => x.b);
+  if (!firstMeeting && !obligation) {
+    const decision = propose(state, time, route);
+    return decision ? { decision } : null;
+  }
+  for (const { a, b, bond, ongoing } of candidates) {
+    if (obligation && !ongoing && !bond?.promise) continue;
+    if (!b || (!obligation && blocked(a, b))) continue;
     const where = places[a.worldId],
       promise = bond?.promise;
     const cast = b ? [a, b] : [a];
@@ -194,6 +207,7 @@ function plan(state, time, interval) {
 export function residentRequest(state, time, interval = INTERVAL) {
   const p = plan(state, time, interval);
   if (!p || p.carrier) return null;
+  if (p.decision) return choiceRequest(p.decision);
   const { a, b, where, place, promise, question, next } = p;
   const context =
     personalContext(state, b || a, b ? a : state.self) +
@@ -251,6 +265,15 @@ export function liveMoment(
   const interrupted = state.meetings.length;
   state.meetings = [];
   if (!p) return { changed: !!interrupted };
+  if (p.decision)
+    return resolveChoice(
+      state,
+      time,
+      p.decision,
+      catchUp ? null : output,
+      { background: true, catchUp },
+      { id, witnessedEvent, setPosition },
+    );
   if (p.carrier) {
     setPosition(state, p.carrier, p.goals[0]);
     p.carrier.lastAwayAt = time;
@@ -394,6 +417,8 @@ export function liveMoment(
   );
   const follow =
     !promise &&
+    !p.ongoing &&
+    !state.works.length &&
     !bond?.promise &&
     (model ? output.choice === 'invite' : !bond?.kept || (bond.visits || 0) % 3 !== 2);
   let upcoming = null;
