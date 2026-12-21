@@ -1,4 +1,5 @@
 import * as THREE from '../../vendor/three/three.module.js';
+import { handTargets } from './acting.js';
 import { loadAvatar, animateAvatar, disposeAvatar } from './avatars.js';
 
 function material(color, options = {}) {
@@ -49,8 +50,8 @@ function createNameplate(name, initialStatus) {
     depthWrite: false,
   });
   const sprite = new THREE.Sprite(spriteMaterial);
-  sprite.position.set(0, 1.96, 0);
-  sprite.scale.set(0.8, 0.225, 1);
+  sprite.position.set(0, 1.91, 0);
+  sprite.scale.set(1.1, 0.31, 1);
   let previousStatus = null;
   function setLabel(status = '') {
     if (status === previousStatus) return;
@@ -64,17 +65,17 @@ function createNameplate(name, initialStatus) {
       if (ctx.measureText(name).width <= 440) break;
       size -= 2;
     } while (size > 20);
-    ctx.strokeStyle = 'rgba(250,253,255,.9)';
-    ctx.lineWidth = 5;
+    ctx.strokeStyle = 'rgba(255,255,255,.97)';
+    ctx.lineWidth = 8;
     ctx.lineJoin = 'round';
     ctx.strokeText(name, 256, 52);
-    ctx.fillStyle = '#38566b';
+    ctx.fillStyle = '#183a50';
     ctx.fillText(name, 256, 52);
     if (status && !['自主行动', '在这里生活', '由你创建'].includes(status)) {
-      ctx.font = '22px "PingFang SC",system-ui,sans-serif';
-      ctx.lineWidth = 4;
+      ctx.font = '26px "PingFang SC",system-ui,sans-serif';
+      ctx.lineWidth = 7;
       ctx.strokeText(status, 256, 102, 440);
-      ctx.fillStyle = '#607c8a';
+      ctx.fillStyle = '#264453';
       ctx.fillText(status, 256, 102, 440);
     }
     texture.needsUpdate = true;
@@ -105,6 +106,45 @@ function disposeGroup(group) {
   group.removeFromParent();
 }
 
+// A separate prop travels with the resident after a handoff. Its local X
+// axis follows the line joining the two grips even as the torso turns.
+function carriedPrint(group, avatar) {
+  const card = new THREE.Group();
+  card.name = 'resident-photo';
+  const map = new THREE.TextureLoader().load(
+    new URL('../../assets/tide.webp', import.meta.url).href,
+    () => {
+      image.visible = true;
+    },
+  );
+  map.colorSpace = THREE.SRGBColorSpace;
+  mesh(card, new THREE.BoxGeometry(1, 0.27, 0.005), material('#f1eadb'), [0, 0.045, 0]);
+  const image = mesh(
+    card,
+    new THREE.PlaneGeometry(0.91, 0.215),
+    new THREE.MeshBasicMaterial({ map }),
+    [0, 0.058, 0.003],
+  );
+  image.visible = false;
+  group.add(card);
+  const a = new THREE.Vector3(),
+    b = new THREE.Vector3(),
+    x = new THREE.Vector3(1, 0, 0);
+  const left = avatar.humanoid.getNormalizedBoneNode('leftIndexProximal');
+  const right = avatar.humanoid.getNormalizedBoneNode('rightIndexProximal');
+  return (visible) => {
+    card.visible = visible;
+    if (!visible) return;
+    group.worldToLocal(left.getWorldPosition(a));
+    group.worldToLocal(right.getWorldPosition(b));
+    card.position.lerpVectors(a, b, 0.5);
+    card.scale.x = THREE.MathUtils.clamp(a.distanceTo(b) - 0.024, 0.36, 0.48);
+    card.quaternion.setFromUnitVectors(x, a.sub(b).normalize());
+    card.rotateX(-0.36);
+    card.translateZ(-0.008);
+  };
+}
+
 export function createActor({ id, name = '来客', position = [0, 0], owned = false } = {}) {
   const group = new THREE.Group();
   group.name = `actor-${id || name}`;
@@ -121,11 +161,39 @@ export function createActor({ id, name = '来客', position = [0, 0], owned = fa
   );
   waiting.add(glow);
   group.add(waiting);
-  let avatar = null;
+  let avatar = null,
+    print = null;
   let disposed = false;
-  let phase = 0;
-  let baseY = 0;
-  const animation = { motion: 0, carry: 0, talking: 0, embrace: 0, posing: 0 };
+  const seed = Array.from(id).reduce((n, c) => (n * 31 + c.codePointAt(0)) >>> 0, 7);
+  let phase = (seed % 997) * 0.031;
+  const grounding = new THREE.Mesh(
+    new THREE.PlaneGeometry(1.05, 0.72),
+    new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      uniforms: {},
+      vertexShader:
+        'varying vec2 p;void main(){p=uv-.5;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+      fragmentShader:
+        'varying vec2 p;void main(){gl_FragColor=vec4(.11,.14,.23,.33*exp(-dot(p,p)*18.));}',
+    }),
+  );
+  grounding.rotation.x = -Math.PI / 2;
+  grounding.position.y = 0.003;
+  grounding.raycast = () => {};
+  group.add(grounding);
+  const animation = {
+    groundY: 0,
+    walking: false,
+    listening: 0,
+    heading: 0,
+    seed,
+    motion: 0,
+    carry: 0,
+    talking: 0,
+    embrace: 0,
+    posing: 0,
+  };
   const emptyBone = new THREE.Group();
   const ready = loadAvatar(id)
     .then((loaded) => {
@@ -134,7 +202,6 @@ export function createActor({ id, name = '来客', position = [0, 0], owned = fa
         return null;
       }
       avatar = loaded;
-      baseY = avatar.scene.position.y;
       group.add(avatar.scene);
       disposeGroup(waiting);
       group.userData.avatarReady = true;
@@ -149,26 +216,39 @@ export function createActor({ id, name = '来客', position = [0, 0], owned = fa
     });
   function update(
     dt,
-    { walking = false, talking = false, carrying = false, lookAt, pose, affectionate = false } = {},
+    {
+      walking = false,
+      groundY = 0,
+      talking = false,
+      mood = 'neutral',
+      line,
+      listening = false,
+      carrying = false,
+      lookAt,
+      pose,
+      affectionate = false,
+    } = {},
   ) {
     const step = Math.min(0.05, Math.max(0, dt));
     phase += step;
+    animation.walking = walking;
+    animation.mood = mood;
+    animation.line = line;
+    animation.groundY = groundY;
+    grounding.position.y = groundY + 0.003;
     const ease = 1 - Math.exp(-step * 9);
     for (const [key, value] of Object.entries({
       motion: walking ? 1 : 0,
-      carry: carrying ? 1 : 0,
+      listening: listening ? 1 : 0,
+      ...handTargets(carrying, pose, affectionate),
       talking: talking ? 1 : 0,
-      embrace: pose === 'hug' || affectionate ? 1 : 0,
-      posing: pose === 'photoTogether' ? 1 : 0,
     }))
       animation[key] += (value - animation[key]) * ease;
     animation.lookAt = lookAt;
     if (avatar) {
-      avatar.scene.position.y =
-        baseY +
-        Math.sin(phase * 1.6) * 0.004 +
-        Math.abs(Math.sin(phase * 7.6)) * 0.012 * animation.motion;
       animateAvatar(avatar, step, animation, group, phase);
+      if (carrying && !print) print = carriedPrint(group, avatar);
+      print?.(carrying && animation.carry > 0.94);
     } else {
       waiting.rotation.y += step * 0.7;
       glow.material.opacity = 0.35 + Math.sin(phase * 2) * 0.2;

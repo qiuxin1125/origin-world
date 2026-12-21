@@ -41,7 +41,7 @@
       <div class="arrival-tag"><span></span>A WORLD OF ENCOUNTERS</div>
       <h1>源界</h1>
       <p class="intro-poem">在风里，与彼此相逢。</p>
-      <p class="intro-description">有人在这里等一阵风，<br>也有人，会记得你的到来。</p>
+      <p class="intro-description">走进他们的生活，或坐下来读一读，<br>上次分别后，谁又和谁走到了一起。</p>
       <div class="intro-actions"><button class="enter-button" id="enter-world">走进群岛<svg aria-hidden="true"><use href="#icon-arrow"/></svg></button><button class="intro-worldline" id="intro-worldline">翻开世界线 <span>↗</span></button></div>
       <div class="intro-controls"><span><kbd>W A S D</kbd> 漫步</span><span>鼠标环顾</span><span><kbd>E</kbd> 相遇</span></div>
     </div>
@@ -49,13 +49,15 @@
     <span class="intro-footnote">人与 Agent 共同生活的世界</span>
     <span class="intro-edition">THE FIRST ARRIVAL <i></i> 世界印象</span>
   </div>
+  <div id="storage-alert" role="alert" hidden>存储空间不足，新经历仅在本次打开时保留。请及时保存故事。</div>
+  <div id="guide" hidden><span id="guide-arrow">↑</span><span id="guide-text"></span><button id="stop-guide">结束指引</button></div>
   <div id="reticle" aria-hidden="true"><i></i></div>
   <div class="photo-controls" id="photo-controls" hidden><span>让这一刻，留在故事里</span><div><button id="turn-camera">转向自拍</button><button id="shutter-button" aria-label="拍下这一刻"><i></i></button><button id="exit-photo">退出留影</button></div><small>拖动取景 · F 拍摄</small></div>
   <div id="context" class="context-label" hidden><span id="context-object"></span><button id="interact-button"><kbd>E</kbd><span id="context-action">互动</span></button></div>
   <div id="speech-bubbles" aria-live="polite"></div>
   <div class="world-footer">
     <div class="place-caption"><div class="place-coordinate"><span class="small-orbit"></span><span id="place-region">群岛 · 南岸</span></div><h2 id="place-title">风经过的地方</h2><p id="identity-caption">以本人身份参与</p></div>
-    <div id="control-hint" class="control-hint"><span><kbd>W A S D</kbd> 漫步</span><span><kbd>E</kbd> 互动</span><span><kbd>Tab</kbd> 手记</span><span><kbd>Esc</kbd> 放开鼠标</span></div>
+    <div id="control-hint" class="control-hint"><span><kbd>W A S D</kbd> 漫步</span><span><kbd>E</kbd> 互动</span><span><kbd>R</kbd> 世界线</span><span><kbd>Tab</kbd> 手记</span><span><kbd>Esc</kbd> 放开鼠标</span></div>
     <div class="held-slot"><button id="held-icon" aria-label="查看手中物品或拍照" title="查看手中物品或拍照">✧</button><span id="held-name">空手</span><button id="drop-button" hidden title="收进随身物品"><kbd>G</kbd> 收起</button></div>
   </div>
   <button id="resume-look" class="resume-look" hidden>继续看看这个世界 <span>拖动画面转头 · 点击画面自由环顾</span></button>
