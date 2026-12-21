@@ -334,3 +334,91 @@
 .wl-crossing{flex-basis:100%;font-size:13px;color:#597481}
 .wl-more{grid-column:1/-1;justify-self:center}
 .wl-recalled{flex-basis:100%;margin:4px 0!important;padding:2px 0 2px 12px;border-left:2px solid #d5c6a9;color:#506874;font:15px/1.8 "Songti SC","STSong",serif}
+
+/* A documented choice stays part of the reading, alongside the resident's words. */
+.wl-choices .wl-cover:before{background-image:url("assets/radio.webp");background-position:center 65%}
+.wl-choices .wl-cover:after{background:linear-gradient(100deg,#fcf8ecfc 5%,#f6f4e8e8 32%,#e4eced99 57%,#2a46591a)}
+.wl-choices .wl-current-world,.wl-project-name{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wl-project-name{color:#42677b;max-width:42%}
+.wl-choices .wl-day{font-size:13px}
+.wl-decision{padding:1px 0 0 17px;margin:26px 0 18px;border-left:2px solid #c7af81;color:#436272}
+.wl-shift{font:17px/1.68 "Songti SC","STSong",serif;overflow-wrap:anywhere}
+.wl-shift+.wl-motive{margin-top:4px}
+.wl-motive summary{color:#85683c;width:fit-content;max-width:100%;cursor:pointer;letter-spacing:.7px;padding:4px 0;font-size:13px;overflow-wrap:anywhere}
+.wl-motive summary:hover,.wl-moment-link:hover{color:#254758}
+.wl-options{margin:10px 0 4px;display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px 18px;font:15px/1.8 "Songti SC","STSong",serif}
+.wl-options dt{font:12px/27px "PingFang SC","Microsoft YaHei",sans-serif;color:#826c4c;letter-spacing:.5px}
+.wl-options dd{margin:0;overflow-wrap:anywhere}
+.wl-return-chapter{color:#886938}
+.wl-return-chapter+.wl-back{margin-right:auto}
+.wl-linked .edition-link{text-align:left;overflow-wrap:anywhere}
+.wl-thread-link{color:#82653f}
+.wl-resident-goal{font:17px/1.76 "Songti SC","STSong",serif;color:#284b59}
+.wl-fear{margin-top:6px!important;font-size:13px;color:#506570}
+.wl-fear>span{font-size:12px;margin-right:10px;color:#8b6b45;letter-spacing:.5px}
+.wl-bond .wl-boundary{flex-basis:100%;color:#425e67;font:15px/1.8 "Songti SC","STSong",serif}
+.wl-moment-link{color:#795e33;background:transparent;text-align:left;padding:0;overflow-wrap:anywhere}
+.wl-bond .wl-change-last{font-size:13px;color:#4a6570}
+.wl-resident-intent i{flex-shrink:0}
+.wl-chapter-event>div,.wl-resident-head>div{min-width:0}
+.story-return .wl-button,.edition-head .wl-back{overflow-wrap:anywhere;text-align:left}
+@media(max-width:760px){
+  .wl-shift,.wl-resident-goal{font-size:16px}
+  .wl-choices .wl-cover:after{background:linear-gradient(100deg,#fcf8ecfc 10%,#f6f4e8de 64%,#e5ecea77)}
+  .wl-options{gap:7px 12px}
+  .wl-decision{padding-left:13px}
+  .wl-queue .wl-story:not(.wl-feature) .wl-project-name{display:none}
+  .wl-project-name{max-width:32%}
+  .edition-head{row-gap:3px}
+  .wl-choices .wl-current-world{font-size:21px}
+}
+.wl-bond .wl-strain{color:#996343}
+.wl-result,.wl-pending{font-size:14px;line-height:1.8;color:#405e6c;overflow-wrap:anywhere}
+.wl-result+.wl-shift{margin-top:4px}
+.wl-pending{flex-basis:100%}
+.edition-head .wl-previous{margin-right:auto;color:#7e633a}
+.wl-join-now{max-width:48%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block}
+.wl-motive{scroll-margin-block:20px}
+.wl-episode-no{white-space:nowrap}
+.wl-queue .wl-story-meta .wl-project-name{max-width:100%}
+.wl-queue .wl-story-people .byline{flex-basis:0}
+@media(max-width:760px){
+  .wl-queue .wl-story-meta .wl-project-name{display:none}
+  .wl-return-chapter+.wl-back{margin-right:0}
+  .edition-head .wl-back{font-size:12px!important}
+  .edition-head .wl-previous{margin-right:0}
+  .edition-head>span{margin-left:auto}
+  .chapter-cast{font-size:12px;gap:5px}
+  .chapter-cast>span:not(.wl-avatar){margin-right:5px}
+  .chapter-cast .wl-episode-no{margin-right:6px}
+}
+.wl-awaiting{font-size:12px;color:#855b31;overflow-wrap:anywhere}
+.wl-cover>.wl-button{max-width:100%;overflow-wrap:anywhere}
+.wl-bond .wl-moment-link{font-size:13px}
+@media(max-width:760px){
+  .wl-queue .wl-story-meta .wl-awaiting{font-size:11px}
+  .wl-away .wl-cover>.wl-button{max-width:54%;font-size:12px!important}
+}
+.wl-score{display:flex;align-items:center;gap:13px;color:#365966;margin-top:22px;font:15px/1.7 "Songti SC","STSong",serif}
+.wl-listen{display:inline-flex;align-items:center;flex-shrink:0;gap:7px;padding:7px 12px;border:1px solid #b2c9cd;background:#f0f6f6;color:#305563;font-size:13px!important;border-radius:22px}
+.wl-listen:before{content:"";border:5px solid transparent;border-left:7px solid currentColor;border-right:none}
+.wl-listen[aria-pressed=true]:before{background:currentColor;width:8px;height:8px;border:none}
+.wl-beats{height:30px;display:flex;align-items:center;gap:4px}
+.wl-beats i{width:4px;opacity:.52;background:#3f6e80;border-radius:2px}
+.wl-beats .wl-part-two{background:#a4763b}
+.wl-beats .playing{opacity:1;outline:1px solid currentColor}
+@media(max-width:760px){
+  .wl-score{gap:9px;font-size:14px}
+  .wl-beats{gap:3px}
+  .wl-beats i{width:3px}
+}
+.wl-score-tag{color:#376874}
+.wl-crescent,.wl-camellia{position:relative;overflow:visible;box-shadow:0 0 0 1px var(--medal)}
+.wl-crescent{--medal:#2b6186}
+.wl-camellia{--medal:#2d6b52}
+.wl-camellia img{transform:scaleX(-1)}
+.wl-crescent:after,.wl-camellia:after{position:absolute;content:"";right:-4px;bottom:-2px;width:40%;height:40%;border-radius:50%;background:var(--medal);box-shadow:0 0 0 1px #fcfaf4}
+.wl-crescent:before,.wl-camellia:before{position:absolute;content:"";right:-4px;bottom:-2px;width:40%;height:40%;z-index:1}
+.wl-crescent:before{background:radial-gradient(circle at 63% 40%,var(--medal) 29%,transparent 32%),radial-gradient(circle,#ffe0a0 42%,transparent 46%)}
+.wl-camellia:before{--petal:#fffdee 15%,transparent 19%;background:radial-gradient(circle,#eec074 14%,transparent 17%),radial-gradient(circle at 50% 27%,var(--petal)),radial-gradient(circle at 72% 49%,var(--petal)),radial-gradient(circle at 58% 71%,var(--petal)),radial-gradient(circle at 34% 66%,var(--petal)),radial-gradient(circle at 27% 42%,var(--petal))}
+.wl-story-people .wl-avatar-small+.wl-avatar-small{margin-left:2px}
