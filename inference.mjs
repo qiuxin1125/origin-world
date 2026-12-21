@@ -3,6 +3,8 @@ import { fileURLToPath } from 'node:url';
 
 const weights = fileURLToPath(new URL('./.runtime/qwen.gguf', import.meta.url));
 const tasks = {
+  choose:
+    '你必须在允许的行为中选一个真正愿意承担后果的选择。具体说出犹豫、回绝、请求或让步的理由，至多两句。禁止约下次，禁止编造过去的亲密经历或新物品。不能替对方同意。不要重述输入，不要套用文艺比喻。',
   later:
     '你正在和同伴商量接下来的事。依自己的兴趣、亲历和眼下的约定选一个决定，用一句具体的口语给对方回应。不要代替别人说话。',
   note: '你正独处。结合自己眼前的事和目标，写一行个人手记。不要出现对话、署名、旁观者或没有发生的经历。',
